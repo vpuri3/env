@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""fast-find: multithreaded find (stdlib only). Never follows symlinks.
+Output order is NOT guaranteed; sort if you need stability. Use -0 with `xargs -0 fast-rm`."""
+import argparse, fnmatch, os, pwd, queue, stat as S, sys, threading, time
+
+
+def get_workers():
+    for var in ("SLURM_CPUS_ON_NODE", "SLURM_CPUS_PER_TASK"):
+        try:
+            return max(1, int(os.environ[var]))
+        except (KeyError, ValueError):
+            pass
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
+
+
+def parse_size(s):
+    sign = s[0] if s and s[0] in "+-" else ""
+    body = s[len(sign):]
+    mult = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}.get(body[-1:].upper(), 1)
+    if mult > 1:
+        body = body[:-1]
+    return sign, int(body) * mult
+
+
+def main():
+    p = argparse.ArgumentParser(description="Fast multi-threaded find. Output order is not guaranteed.")
+    p.add_argument("paths", nargs="+")
+    p.add_argument("--name", help="glob matched against the basename")
+    p.add_argument("--type", choices=("f", "d", "l"))
+    p.add_argument("--size", help="+N[KMG] larger, -N[KMG] smaller, N[KMG] exact (bytes; K/M/G are 1024-based)")
+    p.add_argument("--older-than", type=float, metavar="DAYS")
+    p.add_argument("--newer-than", type=float, metavar="DAYS")
+    p.add_argument("--owner", help="USER name or uid")
+    p.add_argument("-0", dest="nul", action="store_true", help="NUL-separated output")
+    p.add_argument("--workers", type=int, default=None)
+    a = p.parse_args()
+    workers = max(1, a.workers or get_workers())
+    owner = None
+    if a.owner:
+        try:
+            owner = int(a.owner)
+        except ValueError:
+            try:
+                owner = pwd.getpwnam(a.owner).pw_uid
+            except KeyError:
+                print(f"unknown user: {a.owner}", file=sys.stderr)
+                return 2
+    ssign, sval = parse_size(a.size) if a.size else ("", 0)
+    now = time.time()
+    older = now - a.older_than * 86400 if a.older_than is not None else None
+    newer = now - a.newer_than * 86400 if a.newer_than is not None else None
+    need_stat = a.size or older is not None or newer is not None or owner is not None or a.type
+    sep = "\0" if a.nul else "\n"
+    out = sys.stdout
+    lock = threading.Lock()
+    errors, count = [0], [0]
+    q = queue.Queue()
+
+    def match(name, path, st):
+        if a.name and not fnmatch.fnmatchcase(name, a.name):
+            return False
+        if st is None:
+            return True
+        m = st.st_mode
+        if a.type and not {"f": S.S_ISREG, "d": S.S_ISDIR, "l": S.S_ISLNK}[a.type](m):
+            return False
+        if owner is not None and st.st_uid != owner:
+            return False
+        if older is not None and st.st_mtime >= older:
+            return False
+        if newer is not None and st.st_mtime <= newer:
+            return False
+        if a.size:
+            z = st.st_size
+            if (ssign == "+" and not z > sval) or (ssign == "-" and not z < sval) or (ssign == "" and z != sval):
+                return False
+        return True
+
+    def worker():
+        while True:
+            d = q.get()
+            if d is None:
+                q.task_done()
+                return
+            lines, nerr = [], 0
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        st = None
+                        try:
+                            if need_stat:
+                                st = e.stat(follow_symlinks=False)
+                            if e.is_dir(follow_symlinks=False):
+                                q.put(e.path)
+                        except OSError:
+                            nerr += 1
+                            continue
+                        if match(e.name, e.path, st):
+                            lines.append(e.path)
+            except OSError:
+                nerr += 1
+            with lock:
+                errors[0] += nerr
+                count[0] += len(lines)
+                if lines:
+                    out.write(sep.join(lines) + sep)
+            q.task_done()
+
+    for raw in a.paths:
+        path = os.path.expanduser(raw)
+        try:
+            st = os.lstat(path)
+        except OSError as e:
+            print(f"cannot stat {raw}: {e}", file=sys.stderr)
+            errors[0] += 1
+            continue
+        if match(os.path.basename(path.rstrip("/")) or path, path, st if need_stat else None):
+            out.write(path + sep)
+            count[0] += 1
+        if S.S_ISDIR(st.st_mode):
+            q.put(path)
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(workers)]
+    for t in threads:
+        t.start()
+    q.join()
+    for _ in threads:
+        q.put(None)
+    for t in threads:
+        t.join()
+    out.flush()
+    print(f"summary: matches={count[0]} errors={errors[0]}", file=sys.stderr)
+    return 1 if errors[0] else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        sys.exit(0)

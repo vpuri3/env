@@ -131,3 +131,5 @@ stop and report the questions to your parent, who runs `cluster-onboarding` with
 For staging or cleanup of large trees, run `fast-cp SRC DST` / `fast-rm PATH...` (multithreaded)
 as a step inside an allocation; never `cp -r` / `rm -rf` on big trees or on the login node.
 Use `fast-rm --dry-run` first.
+For disk usage / lookups use `fast-du PATH...` / `fast-find PATH...` the same way (inside an
+allocation; never plain `du` / `find` over big trees or on the login node).

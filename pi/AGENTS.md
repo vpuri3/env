@@ -156,3 +156,6 @@ On clusters and shared filesystems, copy or delete large trees with `fast-cp SRC
 `fast-rm PATH...` (multithreaded, use all allocation CPUs), run as a step on a compute node
 (`srun ... fast-cp ...`). Never use plain `cp -r` / `rm -rf` on big trees, and never on the
 login node. Run `fast-rm --dry-run` first.
+For usage and lookups on shared filesystems use `fast-du PATH... [--depth N --top K --owner USER]` and
+`fast-find PATH... [--name GLOB --size +N --older-than DAYS -0]` (same compute-node rule; never plain
+`du` / `find` over big trees, never on the login node). Pipe `fast-find -0` into `xargs -0 fast-rm`.

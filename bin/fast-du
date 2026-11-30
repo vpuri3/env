@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""fast-du: multithreaded disk usage (stdlib only; tqdm optional). Never follows symlinks.
+Hard links are counted once (dev,ino). Directory and symlink sizes count like du does."""
+import argparse, json, os, pwd, queue, sys, threading, time
+
+try:
+    from tqdm import tqdm
+except Exception:
+    tqdm = None
+
+
+def get_workers():
+    for var in ("SLURM_CPUS_ON_NODE", "SLURM_CPUS_PER_TASK"):
+        try:
+            return max(1, int(os.environ[var]))
+        except (KeyError, ValueError):
+            pass
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
+
+
+def human(n):
+    for u, s in (("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)):
+        if n >= s:
+            return f"{n / s:.2f} {u}"
+    return f"{n} B"
+
+
+def uid_of(name):
+    try:
+        return int(name)
+    except ValueError:
+        return pwd.getpwnam(name).pw_uid
+
+
+def main():
+    p = argparse.ArgumentParser(description="Fast multi-threaded disk usage.")
+    p.add_argument("paths", nargs="+")
+    p.add_argument("--depth", type=int, default=1, help="report entries this many levels below each PATH (default 1)")
+    p.add_argument("--top", type=int, default=None, help="show only the top K entries")
+    p.add_argument("--sort", choices=("size", "files"), default="size")
+    p.add_argument("--older-than", type=float, default=None, metavar="DAYS", help="only files with mtime older than DAYS")
+    p.add_argument("--newer-than", type=float, default=None, metavar="DAYS", help="only files with mtime newer than DAYS")
+    p.add_argument("--owner", default=None, help="only files owned by USER (name or uid)")
+    p.add_argument("--json", default=None, metavar="FILE")
+    p.add_argument("--workers", type=int, default=None)
+    p.add_argument("--no-progress", action="store_true")
+    a = p.parse_args()
+    workers = max(1, a.workers or get_workers())
+    try:
+        owner = uid_of(a.owner) if a.owner else None
+    except KeyError:
+        print(f"unknown user: {a.owner}", file=sys.stderr)
+        return 2
+    now = time.time()
+    older = now - a.older_than * 86400 if a.older_than is not None else None
+    newer = now - a.newer_than * 86400 if a.newer_than is not None else None
+    filtered = owner is not None or older is not None or newer is not None
+    t0 = time.time()
+
+    # stats[key] = [apparent, allocated, files, dirs, newest_mtime]
+    stats, seen, lock = {}, set(), threading.Lock()
+    errors = [0]
+    scanned = [0]
+    q = queue.Queue()
+
+    def add(loc, st, isdir, isreg):
+        if isdir:
+            loc[3] += 1
+            if filtered:
+                return
+        elif (owner is not None and st.st_uid != owner) or \
+                (older is not None and st.st_mtime >= older) or \
+                (newer is not None and st.st_mtime <= newer):
+            return
+        if not isdir and st.st_nlink > 1:
+            k = (st.st_dev, st.st_ino)
+            with lock:
+                if k in seen:
+                    return
+                seen.add(k)
+        loc[0] += st.st_size
+        loc[1] += st.st_blocks * 512
+        if isreg:
+            loc[2] += 1
+        if st.st_mtime > loc[4]:
+            loc[4] = st.st_mtime
+
+    def worker():
+        import stat as S
+        while True:
+            item = q.get()
+            if item is None:
+                q.task_done()
+                return
+            path, key, d = item
+            local, nerr, subdirs = {}, 0, []
+            try:
+                with os.scandir(path) as it:
+                    for e in it:
+                        try:
+                            st = e.stat(follow_symlinks=False)
+                        except OSError:
+                            nerr += 1
+                            continue
+                        isdir = S.S_ISDIR(st.st_mode)
+                        ck = e.path if d < a.depth else key
+                        loc = local.setdefault(ck, [0, 0, 0, 0, 0.0])
+                        add(loc, st, isdir, S.S_ISREG(st.st_mode))
+                        if isdir:
+                            subdirs.append((e.path, ck, d + 1))
+            except OSError:
+                nerr += 1
+            for s in subdirs:
+                q.put(s)
+            with lock:
+                errors[0] += nerr
+                scanned[0] += 1
+                for k, v in local.items():
+                    t = stats.setdefault(k, [0, 0, 0, 0, 0.0])
+                    t[0] += v[0]; t[1] += v[1]; t[2] += v[2]; t[3] += v[3]
+                    t[4] = max(t[4], v[4])
+            q.task_done()
+
+    import stat as S
+    for raw in a.paths:
+        path = os.path.expanduser(raw)
+        try:
+            st = os.lstat(path)
+        except OSError as e:
+            print(f"cannot stat {raw}: {e}", file=sys.stderr)
+            errors[0] += 1
+            continue
+        if S.S_ISDIR(st.st_mode):
+            key = path if a.depth == 0 else None
+            loc = stats.setdefault(key if key else (path, "self"), [0, 0, 0, 0, 0.0])
+            add(loc, st, True, False)
+            q.put((path, key if key else path, 0))
+        else:
+            loc = stats.setdefault(path, [0, 0, 0, 0, 0.0])
+            add(loc, st, False, S.S_ISREG(st.st_mode))
+
+    # roots at depth>0: children keys are their own paths, so pass key=root only used when depth==0
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(workers)]
+    print(f"Using {workers} worker threads.", file=sys.stderr)
+    for t in threads:
+        t.start()
+    pbar = tqdm(desc="scan dirs", ncols=80, unit="dir") if (tqdm and not a.no_progress) else None
+    last, seen_n = time.time(), 0
+    while q.unfinished_tasks:
+        time.sleep(0.2)
+        if pbar:
+            pbar.update(scanned[0] - seen_n); seen_n = scanned[0]
+        elif not a.no_progress and time.time() - last >= 10:
+            last = time.time()
+            print(f"progress: {scanned[0]} dirs scanned", file=sys.stderr, flush=True)
+    for _ in threads:
+        q.put(None)
+    for t in threads:
+        t.join()
+    if pbar:
+        pbar.close()
+
+    rows = []
+    for k, v in stats.items():
+        if isinstance(k, tuple):  # root self entry: totals only
+            continue
+        rows.append({"path": k, "apparent": v[0], "allocated": v[1], "files": v[2], "dirs": v[3], "newest": v[4]})
+    rows.sort(key=lambda r: r["apparent" if a.sort == "size" else "files"], reverse=True)
+    tot = [sum(v[i] for v in stats.values()) for i in range(4)]
+    newest = max([v[4] for v in stats.values()] or [0])
+    shown = rows[:a.top] if a.top else rows
+    fmt = lambda ts: time.strftime("%Y-%m-%d", time.localtime(ts)) if ts else "-"
+    print(f"{'apparent':>12} {'allocated':>12} {'files':>14} {'dirs':>10} {'newest':>10}  path")
+    for r in shown:
+        print(f"{human(r['apparent']):>12} {human(r['allocated']):>12} {r['files']:>14,} {r['dirs']:>10,} {fmt(r['newest']):>10}  {r['path']}")
+    print(f"{human(tot[0]):>12} {human(tot[1]):>12} {tot[2]:>14,} {tot[3]:>10,} {fmt(newest):>10}  TOTAL")
+    secs = time.time() - t0
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump({"entries": rows, "total": {"apparent": tot[0], "allocated": tot[1], "files": tot[2], "dirs": tot[3], "newest": newest},
+                       "errors": errors[0], "seconds": secs}, f, indent=1)
+    print(f"summary: files={tot[2]} dirs={tot[3]} apparent_bytes={tot[0]} allocated_bytes={tot[1]} seconds={secs:.1f} errors={errors[0]}")
+    return 1 if errors[0] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
