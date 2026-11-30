@@ -12,7 +12,7 @@
  * Alerts arriving within 10 s are batched into one follow-up message that triggers a turn.
  */
 
-import { closeSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, relative, isAbsolute } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -26,7 +26,7 @@ export const STALE_MS = 10 * 60_000;
 
 export interface Alert { pool: string; kind: string; item: string; msg: string; dir: string; owners: string[]; off?: number }
 export type Scope = "session" | "repo" | "cluster";
-export interface PoolEntry { dir: string; repo: string; scope: Scope; owner: string }
+export interface PoolEntry { dir: string; repo: string; scope: Scope; owner: string; name?: string }
 
 export function registryDir(env: NodeJS.ProcessEnv = process.env): string {
 	return join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "sjob-pool");
@@ -42,6 +42,23 @@ export function parseRegistry(text: string): PoolEntry | undefined {
 	}
 	const sc: Scope = scope === "session" || scope === "cluster" ? scope : "repo";
 	return dir && repo ? { dir, repo, scope: sc, owner } : undefined;
+}
+
+/** Registry pool name = registry file stem (`<POOL_NAME>.pool`). */
+export function poolNameOf(regFile: string): string {
+	return basename(regFile).replace(/\.pool$/, "");
+}
+
+/** Stale alert for a registered pool, or undefined (cleanly stopped pools via DRIVER_STOP never alert). */
+export function staleAlert(e: PoolEntry, fire: boolean, stopped: boolean, host: string): Alert | undefined {
+	if (!fire || stopped) return undefined;
+	return { pool: e.name || basename(e.dir), kind: "stale", item: "", dir: e.dir, owners: [],
+		msg: `driver+watchdog dead on ${host}; restart: sjob pool start ${e.dir}` };
+}
+
+/** At delivery time drop alerts for pools no longer registered, and stale alerts for cleanly stopped pools. */
+export function stillTracked(alerts: Alert[], registered: Set<string>, stopped: (dir: string) => boolean): Alert[] {
+	return alerts.filter((a) => registered.has(a.dir) && !(a.kind === "stale" && stopped(a.dir)));
 }
 
 /** Delivery rule: id in owners, else (no owners) fallback by scope + cwd-in-repo. */
@@ -153,6 +170,7 @@ export default function (pi: ExtensionAPI) {
 		staleNow.clear();
 	};
 
+	const isStopped = (dir: string) => existsSync(join(dir, "DRIVER_STOP"));
 	const age = (f: string) => { try { return Date.now() - statSync(f).mtimeMs; } catch { return Infinity; } };
 	const ownsItem = (dir: string, me: string) => {
 		if (!me) return false;
@@ -177,10 +195,13 @@ export default function (pi: ExtensionAPI) {
 		let names: string[] = [];
 		try { names = readdirSync(reg).filter((n) => n.endsWith(".pool")); } catch { /* none */ }
 		const seen = new Set<string>();
+		const dirs = new Set<string>();
 		for (const n of names) {
 			try {
 				const e = parseRegistry(readFileSync(join(reg, n), "utf8"));
 				if (!e) continue;
+				e.name = poolNameOf(n);
+				dirs.add(e.dir);
 				const file = join(e.dir, "alerts.jsonl");
 				seen.add(file);
 				const inRepo = cwdInRepo(cwd, e.repo);
@@ -191,8 +212,8 @@ export default function (pi: ExtensionAPI) {
 						if (st.fire) {
 							let host = "";
 							try { host = readFileSync(join(e.dir, "driver.host"), "utf8").trim(); } catch { /* none */ }
-							pending.push({ pool: basename(e.dir), kind: "stale", item: "", dir: e.dir, owners: [],
-								msg: `driver+watchdog dead on ${host}; restart: sjob pool start ${e.dir}` });
+							const a = staleAlert(e, st.fire, isStopped(e.dir), host);
+							if (a) pending.push(a);
 						}
 					}
 				} catch { /* ignore */ }
@@ -211,10 +232,19 @@ export default function (pi: ExtensionAPI) {
 			} catch { /* never throw */ }
 		}
 		for (const f of [...offsets.keys()]) if (!seen.has(f)) offsets.delete(f);
+		for (const d of [...staleNow.keys()]) if (!dirs.has(d)) staleNow.delete(d);
+		pending = stillTracked(pending, dirs, isStopped);
 		if (pending.length && !flush) {
 			flush = setTimeout(() => {
 				flush = undefined;
-				const batch = dropAcked(pending, readAckOffset);
+				// re-check registry at delivery: `pool stop --release` may have removed it since queueing
+				const now = new Set<string>();
+				try {
+					for (const n of readdirSync(registryDir()).filter((x) => x.endsWith(".pool"))) {
+						try { const e = parseRegistry(readFileSync(join(registryDir(), n), "utf8")); if (e) now.add(e.dir); } catch { /* skip */ }
+					}
+				} catch { /* none */ }
+				const batch = dropAcked(stillTracked(pending, now, isStopped), readAckOffset);
 				pending = [];
 				if (!batch.length) return;
 				try {

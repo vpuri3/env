@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cwdInRepo, formatBatch, parseAlerts, parseRegistry, readNew, shouldDeliver, receivesPoolAlerts, staleStep, parsePoolOwner, STALE_MS, dropAcked } from "../../pi/extensions/pool-alerts.ts";
+import { cwdInRepo, formatBatch, parseAlerts, parseRegistry, readNew, shouldDeliver, receivesPoolAlerts, staleStep, parsePoolOwner, STALE_MS, dropAcked, poolNameOf, staleAlert, stillTracked } from "../../pi/extensions/pool-alerts.ts";
 
 test("parse skips malformed lines and formats a capped batch", () => {
 	const al = parseAlerts('junk\n{"pool":"p","kind":"item_failed","item":"a","msg":"boom","dir":"/d"}\n[1]\n{"pool":', "/x");
@@ -74,4 +74,15 @@ test("acked alerts are dropped by byte offset", () => {
 	assert.deepEqual(dropAcked([...al, stale], () => 100 + Buffer.byteLength(l1)).map((a) => a.kind), ["b", "stale"]);
 	assert.equal(dropAcked(al, () => 0).length, 2);
 	assert.equal(dropAcked(al, () => 10_000).length, 0);
+});
+
+test("stale: name from registry, DRIVER_STOP suppresses, removed registry drops", () => {
+	const e = { ...parseRegistry("dir=/s/flare3_pool\nrepo=/r\n")!, name: poolNameOf("/reg/flare3pool.pool") };
+	const a = staleAlert(e, true, false, "h")!;
+	assert.equal(a.pool, "flare3pool");
+	assert.equal(staleAlert(e, true, true, "h"), undefined);
+	assert.equal(staleAlert(e, false, false, "h"), undefined);
+	assert.deepEqual(stillTracked([a], new Set(), () => false), []);
+	assert.deepEqual(stillTracked([a], new Set(["/s/flare3_pool"]), () => true), []);
+	assert.deepEqual(stillTracked([a], new Set(["/s/flare3_pool"]), () => false), [a]);
 });
