@@ -28,3 +28,6 @@ description: Download and unpack large ML datasets (Hugging Face Hub, Zenodo, GC
 
 Project specifics (dataset keys, data roots, sizes) belong in the project's own skill,
 not here.
+
+Stage or delete large dataset trees (copies to local scratch, removing archives or partial
+downloads) with `fast-cp` / `fast-rm` on a compute node; use `fast-rm --dry-run` first.

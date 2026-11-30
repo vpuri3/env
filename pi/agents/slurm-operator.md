@@ -127,3 +127,7 @@ something outside it.
 Never invent preferences and never create or edit either file (not even a minimal one). If
 `~/.config/env/cluster.md` is missing or an item you need is `TODO (ask user)`, launch nothing:
 stop and report the questions to your parent, who runs `cluster-onboarding` with the user.
+
+For staging or cleanup of large trees, run `fast-cp SRC DST` / `fast-rm PATH...` (multithreaded)
+as a step inside an allocation; never `cp -r` / `rm -rf` on big trees or on the login node.
+Use `fast-rm --dry-run` first.

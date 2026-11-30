@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""fast-cp: multithreaded directory-tree copy (stdlib only; tqdm optional)."""
+import argparse, concurrent.futures as cf, os, shutil, sys, time
+from pathlib import Path
+
+try:
+    from tqdm import tqdm
+except Exception:
+    tqdm = None
+
+
+def get_workers():
+    for var in ("SLURM_CPUS_ON_NODE", "SLURM_CPUS_PER_TASK"):
+        try:
+            return max(1, int(os.environ[var]))
+        except (KeyError, ValueError):
+            pass
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
+
+
+def same(s, d, follow):
+    try:
+        if os.path.lexists(d):
+            a, b = (os.stat if follow else os.lstat)(s), (os.stat if follow else os.lstat)(d)
+            return a.st_size == b.st_size
+    except OSError:
+        pass
+    return False
+
+
+def copy_one(s, d, follow):
+    shutil.copy2(s, d, follow_symlinks=follow)
+    return 0 if (os.path.islink(s) and not follow) else os.stat(s).st_size
+
+
+def main():
+    p = argparse.ArgumentParser(description="Fast multi-threaded directory copy (IO-bound).")
+    p.add_argument("src")
+    p.add_argument("dst")
+    p.add_argument("--workers", type=int, default=None, help="threads (default: all allocation CPUs)")
+    p.add_argument("--no-progress", action="store_true")
+    p.add_argument("--skip-existing", action="store_true", help="skip files already present with same size")
+    p.add_argument("--follow-symlinks", action="store_true", help="copy symlink targets instead of links")
+    p.add_argument("--dry-run", action="store_true", help="only print file/dir/byte counts")
+    a = p.parse_args()
+    src, dst = Path(os.path.expanduser(a.src)), Path(os.path.expanduser(a.dst))
+    if not src.is_dir():
+        print(f"Source is not a directory: {src}", file=sys.stderr)
+        return 2
+    workers = max(1, a.workers or get_workers())
+    follow = a.follow_symlinks
+    t0 = time.time()
+
+    items, dirs, nbytes = [], [], 0
+    for root, dnames, fnames in os.walk(src, followlinks=follow):
+        rel = Path(root).relative_to(src)
+        dirs.append(dst / rel)
+        if not follow:  # dir symlinks are copied as links
+            fnames = fnames + [n for n in dnames if os.path.islink(os.path.join(root, n))]
+        for n in fnames:
+            s, d = Path(root) / n, dst / rel / n
+            if a.skip_existing and same(s, d, follow):
+                continue
+            items.append((s, d))
+            try:
+                nbytes += 0 if (os.path.islink(s) and not follow) else os.stat(s).st_size
+            except OSError:
+                pass
+    if a.dry_run:
+        print(f"dry-run: would copy files={len(items)} dirs={len(dirs)} bytes={nbytes}")
+        return 0
+    print(f"Using {workers} worker threads")
+    for d in dirs:
+        d.mkdir(parents=True, exist_ok=True)
+
+    use_bar = tqdm is not None and not a.no_progress
+    pbar = tqdm(total=nbytes, unit="B", unit_scale=True, desc="copy", ncols=80) if use_bar else None
+    done_n = done_b = failed = 0
+    last = time.time()
+    with cf.ThreadPoolExecutor(max_workers=workers) as ex:
+        pending, it = set(), iter(items)
+        cap = max(32, workers * 4)
+        while True:
+            for s, d in it:
+                pending.add(ex.submit(copy_one, s, d, follow))
+                if len(pending) >= cap:
+                    break
+            if not pending:
+                break
+            done, pending = cf.wait(pending, return_when=cf.FIRST_COMPLETED)
+            for f in done:
+                try:
+                    b = f.result()
+                    done_b += b
+                    if pbar:
+                        pbar.update(b)
+                except Exception as e:
+                    failed += 1
+                    print(f"fail: {e}", file=sys.stderr)
+                done_n += 1
+            if not pbar and not a.no_progress and time.time() - last >= 10:
+                last = time.time()
+                print(f"progress: {done_n}/{len(items)} files, {done_b} bytes", flush=True)
+    if pbar:
+        pbar.close()
+    print(f"summary: files={done_n - failed} bytes={done_b} seconds={time.time() - t0:.1f} failures={failed}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

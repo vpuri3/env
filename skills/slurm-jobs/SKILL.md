@@ -188,3 +188,5 @@ SJOB_ALLOC_ARGS="$SJOB_ALLOC_ARGS --qos=<backfill> --requeue" sjob batch -n mypr
 - Never cancel the allocation your shell runs in (`$SLURM_JOB_ID`), nor others' jobs.
 - To stop misbehaving work inside an allocation, kill that step's processes, not the job.
 - Do not run installs, builds or training on login nodes.
+- Stage or clean large trees with `fast-cp SRC DST` / `fast-rm PATH...` (multithreaded, all
+  allocation CPUs) as a compute-node step, not `cp -r` / `rm -rf`; `fast-rm --dry-run` first.

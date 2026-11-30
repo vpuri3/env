@@ -149,3 +149,10 @@ comparable tasks to each. Use `coder` for debugging unclear failures and for tas
 design judgment left in them. When a `coder-low` result needed review fixes that `coder`
 would plausibly have avoided, tell the user in one line. The comparison is done later from
 the session logs (wall time, output tokens, review findings, follow-up fixes).
+
+## Large copies and deletes
+
+On clusters and shared filesystems, copy or delete large trees with `fast-cp SRC DST` /
+`fast-rm PATH...` (multithreaded, use all allocation CPUs), run as a step on a compute node
+(`srun ... fast-cp ...`). Never use plain `cp -r` / `rm -rf` on big trees, and never on the
+login node. Run `fast-rm --dry-run` first.
