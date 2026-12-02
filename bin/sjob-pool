@@ -17,7 +17,7 @@ usage() {
 Usage: sjob pool <command> DIR [args]
 
   init [DIR] [--scope session|repo|cluster] [--name NAME] [--repo REPO] [--max-nodes 4] [--slots 1]
-       [--slot-bind none|gpu] [--gpus-per-slot 1] [--alloc-args '...'] [--race 'part:walltime ...']
+       [--slot-bind none|gpu] [--gpus-per-slot 1] [--alloc-args '...'] [--race 'part[+qos]:walltime ...']
        [--plugin FILE] [--min-left 45] [--idle-release-min 5]
        [--notify-done REGEX]
                           create DIR (or, if it exists, update only the given pool.env keys).
@@ -178,7 +178,7 @@ mins() {
 # if none match the expected name but some end in <POOL_NAME>.gNNN (job-name prefix mismatch).
 pool_jobs() {
     local out mine loose
-    out="$(squeue -u "$USER" -h -o '%i|%j|%P|%T|%L|%N|%r')" || return 1
+    out="$(squeue -u "$USER" -h -o '%i|%j|%P+%q|%T|%L|%N|%r')" || return 1
     mine="$(printf '%s\n' "$out" | awk -F'|' -v p="${SJOB_NAME_PREFIX:-}${POOL_NAME}.g" \
         'index($2, p) == 1 && substr($2, length(p) + 1) ~ /^[0-9]+$/')"
     if [ -z "$mine" ]; then
@@ -305,17 +305,22 @@ plog() { echo "[$(ts)] ${ROLE:-pool}: $*" >>"$D/logs/${ROLE:-driver}.log"; }
 
 race_rank() {
     local i=0 e
-    for e in $RACE; do [ "${e%%:*}" = "$1" ] && { echo "$i"; return; }; i=$((i + 1)); done
+    for e in $RACE; do
+        case "${e%%:*}" in "$1" | "${1%%+*}") echo "$i"; return ;; esac
+        i=$((i + 1))
+    done
     echo 99
 }
 
 launch_racer() {
-    local g="$1" spec="$2" part wall args=()
-    part="${spec%%:*}"; wall=""; [ "$spec" != "$part" ] && wall="${spec#*:}"
+    local g="$1" spec="$2" key part qos wall args=() extra=()
+    key="${spec%%:*}"; wall=""; [ "$spec" != "$key" ] && wall="${spec#*:}"
+    part="${key%%+*}"; qos=""; [ "$key" != "$part" ] && qos="${key#*+}"
     [ -n "$part" ] && args+=(-p "$part")
     [ -n "$wall" ] && args+=(-t "$wall")
+    [ -n "$qos" ] && extra+=(-- "--qos=$qos")
     SJOB_ALLOC_ARGS="${ALLOC_ARGS:-${SJOB_ALLOC_ARGS:-}}" setsid nohup "$SJOB" alloc "${args[@]}" \
-        -n "$POOL_NAME.$g" >"$D/races/$g.${part:-default}.out" 2>&1 </dev/null &
+        -n "$POOL_NAME.$g" "${extra[@]}" >"$D/races/$g.${key:-default}.out" 2>&1 </dev/null &
 }
 
 start_worker() {
@@ -427,7 +432,7 @@ driver_tick() {
             [ -f "$D/races/$g.won" ] && continue
             for spec in $RACE; do
                 part="${spec%%:*}"
-                printf '%s\n' "$G" | awk -F'|' -v p="$part" '$3 == p {f = 1} END {exit !f}' && continue
+                printf '%s\n' "$G" | awk -F'|' -v p="$part" '$3 == p || substr($3, 1, index($3 "+", "+") - 1) == p {f = 1} END {exit !f}' && continue
                 f="$D/races/$g.$part.retry"
                 [ -f "$f" ] && [ "$(age "$f")" -ge "$POOL_RACE_RETRY_SEC" ] || continue
                 touch "$f"; launch_racer "$g" "$spec"; plog "group $g: retry $part racer"
