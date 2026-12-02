@@ -45,7 +45,17 @@ Header line `# pool: min_left=MIN` overrides MIN_LEFT (allocation minutes left n
 Items needing a different node shape go in a different pool (slots are homogeneous).
 
 Plugin (pool.env PLUGIN, sourced; all optional): ALERT_REGEX ALERT_IGNORE_REGEX PROGRESS_REGEX
-STALL_MIN NO_NODES_MIN NOTIFY_DONE_REGEX; functions pool_on_done NAME, pool_status_extra.
+STALL_MIN NO_NODES_MIN NOTIFY_DONE_REGEX; functions pool_on_done NAME, pool_status_extra,
+pool_request_stop NAME ITEMFILE.
+Migration: replacement nodes are filled at once. When no queued item is claimable and slots are
+idle on allocations with >= MIN_LEFT min left, the driver asks running items on allocations with
+less left (soonest-ending first, one per idle slot, once per item) to stop: it writes
+running/<file>.stop_requested and calls pool_request_stop NAME ITEMFILE on the driver host
+(cd $POOL_REPO; env POOL_DIR POOL_ITEM POOL_JOB POOL_SLOT POOL_TARGET_JOB; output to
+logs/driver.log; must return fast; failure is logged only). The item should checkpoint and exit 75;
+an idle slot then claims it. Without pool_request_stop nothing is asked to stop; either way the
+idle replacement node is kept (not idle-released) while such items remain, and an emptied
+expiring allocation is released at once.
 NOTIFY_DONE_REGEX (--notify-done; default empty = off): items exiting 0 whose name matches (bash =~)
 get one item_done alert per completion (msg = last PROGRESS_REGEX line of the log, else "done"),
 to wake the owner when results land.
@@ -373,6 +383,7 @@ driver_tick() {
             *) if job_gone "$j"; then gone+=" $j"; else alive+=" $j"; plog "job $j missing from squeue snapshot but not gone; not reclaiming"; continue; fi ;;
         esac
         mv "$r" "$D/queue/$n.job" 2>/dev/null && plog "reclaimed $n from dead job $j"
+        rm -f "$r.stop_requested"
     done
     # 2. refused racers -> retry marker (only for live groups: in squeue or freshly launched;
     # leftovers of old groups, e.g. after adoption, are set aside silently)
@@ -421,6 +432,7 @@ driver_tick() {
                     [ -e "$r" ] || continue
                     b="$(basename "$r" .job)"
                     mv "$r" "$D/queue/${b%@*}.job" 2>/dev/null && plog "reclaimed ${b%@*} from dead worker on $win"
+                    rm -f "$r.stop_requested"
                 done
                 plog "group $g: worker on $win is dead; restarting it"
                 start_worker "$win"
@@ -446,8 +458,9 @@ driver_tick() {
         if printf '%s\n' "$groups" | grep -qx "$g" || [ -f "$D/races/$g.won" ]; then rm -f "$f"; continue; fi
         [ "$(age "$f")" -lt "$grace" ] && { ngroups=$((ngroups + 1)); npend=$((npend + 1)); }
     done
-    # 4. demand / supply, releases
-    local nq minq=99999 demand supply=0 lm nidle nrun need
+    # 4. demand / supply
+    local nq minq=99999 demand supply=0 lm nidle nrun need real xdemand=0 i k
+    local -a a_id=() a_lm=() a_real=() a_run=() a_nodes=() free=()
     nq=0
     for f in "$D"/queue/*.job; do
         [ -e "$f" ] || continue
@@ -457,15 +470,87 @@ driver_tick() {
     while IFS='|' read -r id nm part st left nodes _; do
         [ -n "$id" ] || continue
         lm="$(mins "$left")"
-        nidle="$(fresh_idle "$id")"
+        real="$(fresh_idle "$id")"; nidle="$real"
         nrun="$(count "$D/running/"*"@$id".*.job)"
         if [ $((nidle + nrun)) -eq 0 ] && [ "$(age "$D/workers/$id.started")" -lt "$(max 120 $((3 * POOL_TICK_SEC)))" ]; then
             nidle="$SLOTS"   # worker still coming up
         fi
-        if [ "$lm" -ge "$MIN_LEFT" ]; then supply=$((supply + nidle)); else demand=$((demand + nrun)); fi
-        if [ "$nrun" -eq 0 ] && [ "$(fresh_idle "$id")" -eq "$SLOTS" ]; then
+        # xdemand: items on expiring allocations (they will have to move)
+        if [ "$lm" -ge "$MIN_LEFT" ]; then supply=$((supply + nidle)); else demand=$((demand + nrun)); xdemand=$((xdemand + nrun)); fi
+        a_id+=("$id"); a_lm+=("$lm"); a_real+=("$real"); a_run+=("$nrun"); a_nodes+=("$nodes")
+    done <<<"$winners"
+    # 5. migration: ask items on expiring allocations to stop (checkpoint, exit 75) once idle
+    # slots on fresh allocations can take them and no queued item would claim those slots first
+    for f in "$D"/running/*.job.stop_requested; do
+        [ -e "$f" ] && [ ! -e "${f%.stop_requested}" ] && rm -f "$f"
+    done
+    if [ "$xdemand" -gt 0 ] && ! declare -F pool_request_stop >/dev/null; then
+        if [ -z "${NO_STOP_HOOK_LOGGED:-}" ]; then
+            NO_STOP_HOOK_LOGGED=1
+            plog "plugin has no pool_request_stop: items leave expiring allocations on their own; idle replacement nodes are kept for them"
+        fi
+    elif [ "$xdemand" -gt 0 ]; then
+        local tot=0 claimable=0 nreq=0 names="" t slot owner
+        for i in "${!a_id[@]}"; do
+            free[i]=0; [ "${a_lm[i]}" -ge "$MIN_LEFT" ] && free[i]="${a_real[i]}"
+        done
+        # slots already reserved by requested-but-not-yet-moved items (marker = target job id)
+        for f in "$D"/running/*.job.stop_requested; do
+            [ -e "$f" ] || continue
+            t="$(cat "$f" 2>/dev/null)"; k=""
+            for i in "${!a_id[@]}"; do [ "${a_id[i]}" = "$t" ] && [ "${free[i]}" -gt 0 ] && { k="$i"; break; }; done
+            [ -n "$k" ] || for i in "${!a_id[@]}"; do [ "${free[i]}" -gt 0 ] && { k="$i"; break; }; done
+            [ -n "$k" ] && free[k]=$((free[k] - 1))
+        done
+        for i in "${!a_id[@]}"; do tot=$((tot + free[i])); done
+        if [ "$tot" -gt 0 ]; then
+            for f in "$D"/queue/*.job; do
+                [ -e "$f" ] || continue
+                need="$(item_min_left "$f")"
+                for i in "${!a_id[@]}"; do [ "${free[i]}" -gt 0 ] && [ "${a_lm[i]}" -ge "$need" ] && claimable=1; done
+            done
+        fi
+        if [ "$tot" -gt 0 ] && [ "$claimable" -eq 0 ]; then
+            for i in $(for i in "${!a_id[@]}"; do
+                [ "${a_lm[i]}" -lt "$MIN_LEFT" ] && [ "${a_run[i]}" -gt 0 ] && echo "${a_lm[i]} $i"
+            done | sort -n | awk '{print $2}'); do
+                id="${a_id[i]}"; lm="${a_lm[i]}"
+                for r in "$D/running/"*"@$id".*.job; do
+                    [ -e "$r" ] || continue
+                    [ -e "$r.stop_requested" ] && continue
+                    need="$(item_min_left "$r")"
+                    [ "$lm" -lt "$need" ] || continue   # its own allocation could claim it again
+                    k=""
+                    for j in "${!a_id[@]}"; do [ "${free[j]}" -gt 0 ] && [ "${a_lm[j]}" -ge "$need" ] && { k="$j"; break; }; done
+                    [ -n "$k" ] || continue
+                    b="$(basename "$r" .job)"; n="${b%@*}"; slot="${b##*@}"; slot="${slot#*.}"
+                    echo "${a_id[k]}" >"$r.stop_requested" || continue
+                    free[k]=$((free[k] - 1)); nreq=$((nreq + 1)); names+=" $n"
+                    event "request_stop $n from job$id ($lm min left): idle slots on job${a_id[k]}"
+                    owner="$(sed -n '1,5{s/^# pool-owner:[[:space:]]*//p}' "$r" 2>/dev/null | head -1)"
+                    (cd "$POOL_REPO" && export POOL_DIR="$D" POOL_ITEM="$n" POOL_JOB="$id" POOL_SLOT="$slot" \
+                        POOL_TARGET_JOB="${a_id[k]}" PI_FLEET_SESSION="$owner" PI_SESSION_ID="$owner" &&
+                        pool_request_stop "$n" "$r") >>"$D/logs/driver.log" 2>&1 </dev/null ||
+                        plog "pool_request_stop $n failed (rc=$?)"
+                done
+            done
+            [ "$nreq" -gt 0 ] && plog "migration: requested stop of $nreq item(s) on expiring allocations:$names"
+        fi
+    fi
+    # 6. releases. A fresh idle allocation that expiring items will move to is not idle-released;
+    # idle slots of fresh allocations that also run items cover that demand first.
+    local cover="$xdemand"
+    for i in "${!a_id[@]}"; do
+        [ "${a_lm[i]}" -ge "$MIN_LEFT" ] && [ "${a_run[i]}" -gt 0 ] && cover=$((cover - a_real[i]))
+    done
+    for i in "${!a_id[@]}"; do
+        id="${a_id[i]}"; lm="${a_lm[i]}"; nodes="${a_nodes[i]}"
+        if [ "${a_run[i]}" -eq 0 ] && [ "${a_real[i]}" -eq "$SLOTS" ]; then
             if [ "$lm" -lt "$MIN_LEFT" ] && { [ "$nq" -eq 0 ] || [ "$lm" -lt "$minq" ]; }; then
                 release_alloc "$id" "expiring idle" "$nodes, $lm min left"; continue
+            fi
+            if [ "$lm" -ge "$MIN_LEFT" ] && [ "$cover" -gt 0 ]; then
+                cover=$((cover - SLOTS)); rm -f "$D/workers/$id.idlesince"; continue
             fi
             if [ "$nq" -eq 0 ]; then
                 if [ -f "$D/workers/$id.idlesince" ]; then
@@ -475,7 +560,7 @@ driver_tick() {
             fi
         fi
         rm -f "$D/workers/$id.idlesince"
-    done <<<"$winners"
+    done
     supply=$((supply + SLOTS * npend))
     if [ "$demand" -gt "$supply" ] && [ "$ngroups" -lt "$MAX_NODES" ]; then
         n=$(( $(cat "$D/races/counter" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$D/races/counter"
@@ -566,6 +651,7 @@ slot_loop() {
         elif [ "$rc" -eq 75 ]; then mv "$r" "$D/queue/$name.job"
         elif [ ! -f "$D/retries/$name" ]; then echo "$rc $(ts)" >"$D/retries/$name"; mv "$r" "$D/queue/$name.job"
         else mv "$r" "$D/failed/$name.job"; fi
+        rm -f "$r.stop_requested"
         event "$NODE $word$i job$JOB end $name rc=$rc"
         if [ -n "$hook" ]; then
             (cd "$POOL_REPO" && export POOL_DIR="$D" POOL_ITEM="$name" PI_FLEET_SESSION="$owner" PI_SESSION_ID="$owner" &&
@@ -751,7 +837,7 @@ status_body() {
     for r in "$D"/running/*.job; do
         [ -e "$r" ] || continue
         b="$(basename "$r" .job)"; n="${b%@*}"
-        echo "- $b :: $(progress "$D/logs/$n.log")"
+        echo "- $b$([ -e "$r.stop_requested" ] && echo " (stop requested)") :: $(progress "$D/logs/$n.log")"
     done
     echo; echo "## queue"; ls "$D/queue" | sed 's/\.job$//' | tr '\n' ' '; echo
     echo; echo "## failed"; ls "$D/failed" | sed 's/\.job$//' | tr '\n' ' '; echo
@@ -998,7 +1084,8 @@ cmd_stop() {
         for f in "$D"/running/*.job; do
             [ -e "$f" ] || continue
             b="$(basename "$f" .job)"; id="${b##*@}"; id="${id%%.*}"
-            printf '%s\n' "$ids" | grep -qx "$id" && mv "$f" "$D/queue/${b%@*}.job" && echo "requeued ${b%@*}"
+            printf '%s\n' "$ids" | grep -qx "$id" && mv "$f" "$D/queue/${b%@*}.job" && echo "requeued ${b%@*}" &&
+                rm -f "$f.stop_requested"
         done
     fi
     rm -f "$(registry_file)"

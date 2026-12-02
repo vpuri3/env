@@ -354,6 +354,94 @@ check "stop then immediate start: watchdog running" wait_for 10 bash -c 'p=$(cat
 check "stop then immediate start: driver running" bash -c 'p=$(cat "$1/driver.pid" 2>/dev/null) && kill -0 "$p"' _ "$C"
 bash "$POOL" stop "$C" >/dev/null
 
+# ------------------------------------------------------------------ pool F: migration off expiring allocations
+# Items run until asked to stop (hook file) and $OUT/go exists, then exit 75; their next run sleeps.
+F="$W/pools/f"
+cat >"$W/plugin_f.sh" <<'EOF'
+pool_request_stop() {
+  echo "$1 $2 pwd=$PWD dir=$POOL_DIR item=$POOL_ITEM job=$POOL_JOB slot=$POOL_SLOT target=$POOL_TARGET_JOB sid=$PI_FLEET_SESSION" >>"$OUT/req.$1"
+  [ "$1" = m1 ] && return 5
+  return 0
+}
+EOF
+mig='[ -e "$OUT/ran.$POOL_ITEM" ] && { sleep 60; exit 0; }
+while ! { [ -e "$OUT/req.$POOL_ITEM" ] && [ -e "$OUT/go" ]; }; do sleep 0.2; done
+touch "$OUT/ran.$POOL_ITEM"; exit 75'
+nreq() { grep -c "request_stop $2 from " "$1/logs/events.log"; }   # nreq DIR NAME
+on_job() { ls "$1"/running/"$2"@"$3".*.job; }                      # on_job DIR NAME JOBID
+wait_job() { # job_of, once the job is in squeue
+    local t=50 id=""
+    while [ "$t" -gt 0 ]; do id=$(job_of "$1" "$2"); [ -n "$id" ] && break; sleep 0.2; t=$((t - 1)); done
+    echo "$id"
+}
+export -f nreq on_job
+bash "$POOL" init "$F" --scope repo --name tpf --repo "$REPO" --max-nodes 3 --slots 2 --race "batch:4:00:00" \
+    --plugin "$W/plugin_f.sh" >/dev/null
+PI_FLEET_SESSION=sessF item m1 "$mig" "$F" >/dev/null
+for n in m2 m3 m4; do item "$n" "$mig" "$F" >/dev/null; done
+IDLE_RELEASE_SEC=1 bash "$POOL" start "$F" >/dev/null
+wait_for 20 bash -c '[ "$(ls "$1/running" | wc -l)" = 4 ]' _ "$F"
+f1=$(job_of tpf.g001 batch); f2=$(job_of tpf.g002 batch)
+check "F: 4 items run on 2 allocations" bash -c 'on_job "$1" m1 "$2" && on_job "$1" m2 "$2" && on_job "$1" m3 "$3" && on_job "$1" m4 "$3"' _ "$F" "$f1" "$f2"
+sleep 2
+check "F: no stop request while no allocation is expiring" bash -c '! grep -q request_stop "$1/logs/events.log" && ! ls "$1"/running/*.stop_requested' _ "$F"
+set_field "$f1" 5 0:30:00; set_field "$f2" 5 0:20:00
+check "F: a replacement group is raced for the expiring items" wait_for 10 grep -q "n=tpf.g003" "$S/alloc.log"
+f3=$(wait_job tpf.g003 batch)
+check "F: stop requested for the items of the soonest-ending allocation" wait_for 15 bash -c '[ "$(nreq "$1" m3)" = 1 ] && [ "$(nreq "$1" m4)" = 1 ]' _ "$F"
+sleep 4   # several ticks with the requests pending (items wait for $OUT/go)
+check "F: requests capped by idle slots, not repeated" bash -c '[ "$(grep -c request_stop "$1/logs/events.log")" = 2 ] && [ "$(nreq "$1" m1)" = 0 ] && [ "$(nreq "$1" m2)" = 0 ] && [ "$(wc -l <"$2/req.m3")" = 1 ] && [ "$(wc -l <"$2/req.m4")" = 1 ]' _ "$F" "$OUT"
+check "F: events.log line names old job, minutes left, new job" grep -q "request_stop m3 from job$f2 (20 min left): idle slots on job$f3\$" "$F/logs/events.log"
+check "F: stop_requested markers for the requested items only" bash -c '[ "$(ls "$1"/running/*.stop_requested | wc -l)" = 2 ] && ls "$1"/running/m3@"$2".*.job.stop_requested "$1"/running/m4@"$2".*.job.stop_requested' _ "$F" "$f2"
+check "F: hook contract: NAME ITEMFILE, cwd = repo, env" bash -c 'r=$(ls "$1"/running/m3@"$2".*.job); s=${r%.job}; s=${s##*.}; grep -qx "m3 $r pwd=$3 dir=$1 item=m3 job=$2 slot=$s target=$4 sid=" "$5/req.m3"' _ "$F" "$f2" "$REPO" "$f3" "$OUT"
+check "F: one driver.log line for the tick that requested stops" bash -c '[ "$(grep -c "migration: requested stop of 2 item(s) on expiring allocations: m3 m4" "$1/logs/driver.log")" = 1 ]' _ "$F"
+check "F: status marks requested items" sh -c 'bash "$1" status "$2" | grep -q "^- m3@.* (stop requested) ::"' _ "$POOL" "$F"
+check "F: idle replacement not released while expiring items remain" bash -c '! grep -qx "$1" "$2"' _ "$f3" "$S/scancel.log"
+touch "$OUT/go"
+check "F: requeued items (exit 75) land on the fresh allocation" wait_for 15 bash -c 'on_job "$1" m3 "$2" && on_job "$1" m4 "$2"' _ "$F" "$f3"
+check "F: 75 after a stop request is not a retry" test ! -e "$F/retries/m3" -a ! -e "$F/retries/m4"
+check "F: emptied expiring allocation released at once" wait_for 10 bash -c 'grep -qx "$1" "$2" && grep -q "released expiring idle node job $1" "$3/logs/driver.log"' _ "$f2" "$S/scancel.log" "$F"
+check "F: markers removed when the items left running/" wait_for 5 bash -c '! ls "$1"/running/m3@*.stop_requested "$1"/running/m4@*.stop_requested' _ "$F"
+check "F: next replacement raced for the other expiring allocation" wait_for 10 grep -q "n=tpf.g004" "$S/alloc.log"
+f4=$(wait_job tpf.g004 batch)
+check "F: its items move too" wait_for 20 bash -c 'on_job "$1" m1 "$2" && on_job "$1" m2 "$2"' _ "$F" "$f4"
+check "F: a failing hook is logged, not fatal" grep -q "pool_request_stop m1 failed (rc=5)" "$F/logs/driver.log"
+check "F: hook runs as the item's owner session" grep -q " sid=sessF\$" "$OUT/req.m1"
+check "F: second expiring allocation released" wait_for 10 grep -qx "$f1" "$S/scancel.log"
+sleep 3
+check "F: each item asked once; fresh allocations kept; no further group" bash -c '[ "$(grep -c request_stop "$1/logs/events.log")" = 4 ] && ! grep -qx "$2" "$4" && ! grep -qx "$3" "$4" && ! grep -q "n=tpf.g005" "$5" && ! ls "$1"/running/*.stop_requested' _ "$F" "$f3" "$f4" "$S/scancel.log" "$S/alloc.log"
+bash "$POOL" stop "$F" --release >/dev/null
+
+# ------------------------------------------------------------------ pool G: no pool_request_stop hook
+G="$W/pools/g"
+nohook='[ -e "$OUT/ran.$POOL_ITEM" ] && { sleep 60; exit 0; }
+while [ ! -e "$OUT/gstop" ]; do sleep 0.2; done
+touch "$OUT/ran.$POOL_ITEM"; exit 75'
+bash "$POOL" init "$G" --scope repo --name tpg --repo "$REPO" --max-nodes 4 --slots 2 --race "batch:4:00:00" >/dev/null
+item n1 "$nohook" "$G" >/dev/null; item n2 "$nohook" "$G" >/dev/null
+IDLE_RELEASE_SEC=1 bash "$POOL" start "$G" >/dev/null
+wait_for 20 bash -c '[ "$(ls "$1/running" | wc -l)" = 2 ]' _ "$G"
+g1=$(job_of tpg.g001 batch)
+set_field "$g1" 5 0:30:00
+check "G: replacement raced" wait_for 10 grep -q "n=tpg.g002" "$S/alloc.log"
+g2=$(wait_job tpg.g002 batch)
+wait_for 10 bash -c '[ "$(ls "$1"/workers/"$2".*.idle | wc -l)" = 2 ]' _ "$G" "$g2"
+sleep 5   # > IDLE_RELEASE_SEC, several ticks
+check "G: no hook -> no stop request, no marker" bash -c '! grep -q request_stop "$1/logs/events.log" && ! ls "$1"/running/*.stop_requested && on_job "$1" n1 "$2" && on_job "$1" n2 "$2"' _ "$G" "$g1"
+check "G: no hook is logged once" bash -c '[ "$(grep -c "plugin has no pool_request_stop" "$1/logs/driver.log")" = 1 ]' _ "$G"
+check "G: idle replacement kept past IDLE_RELEASE while expiring items remain" bash -c '! grep -qx "$1" "$2"' _ "$g2" "$S/scancel.log"
+check "G: no extra race group for demand the idle slots cover" bash -c '! grep -q "n=tpg.g003" "$1"' _ "$S/alloc.log"
+touch "$OUT/gstop"
+check "G: items that exit 75 on their own land on the fresh allocation" wait_for 15 bash -c 'on_job "$1" n1 "$2" && on_job "$1" n2 "$2"' _ "$G" "$g2"
+check "G: emptied expiring allocation released" wait_for 10 grep -qx "$g1" "$S/scancel.log"
+bash "$POOL" stop "$G" --release >/dev/null
+# no demand at all: the normal idle release still applies
+rm -f "$G"/queue/n1.job "$G"/queue/n2.job
+item n3 'exit 0' "$G" >/dev/null
+IDLE_RELEASE_SEC=1 bash "$POOL" start "$G" >/dev/null
+check "G: normal idle release still works" wait_for 25 bash -c 'test -f "$1/done/n3.job" && grep -q "released idle node job" "$1/logs/driver.log"' _ "$G"
+bash "$POOL" stop "$G" --release >/dev/null
+
 # ------------------------------------------------------------------ pool E: driver/watchdog supervision
 # Empty pool; heartbeats stale after 3 s; a restart must show its pid file within 2 s.
 export POOL_STALE_MIN_SEC=3 POOL_SPAWN_WAIT_SEC=2

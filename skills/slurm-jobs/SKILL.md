@@ -106,7 +106,16 @@ sjob pool status DIR; sjob pool alerts DIR [--ack]; sjob pool stop DIR [--drain|
   Items may enqueue follow-ups with `sjob pool add "$POOL_DIR" ...`. `add` records the adding
   session as `# pool-owner: <id>`.
 - **Plugin** (repo file, `--plugin`): `ALERT_REGEX`, `ALERT_IGNORE_REGEX`, `PROGRESS_REGEX`,
-  `STALL_MIN`, `NO_NODES_MIN`; functions `pool_on_done NAME`, `pool_status_extra`.
+  `STALL_MIN`, `NO_NODES_MIN`; functions `pool_on_done NAME`, `pool_status_extra`,
+  `pool_request_stop NAME ITEMFILE`.
+- **Migration:** replacement nodes are filled immediately: running items on allocations with
+  < MIN_LEFT left are asked to checkpoint and move as soon as idle slots exist elsewhere; a plugin
+  needs `pool_request_stop` for this. The driver (login node, `cd $POOL_REPO`, env `POOL_DIR
+  POOL_ITEM POOL_JOB POOL_SLOT POOL_TARGET_JOB`) writes `running/<file>.stop_requested` and calls
+  the hook once per item (soonest-ending allocation first, one item per idle slot); the hook must
+  return fast and make the item checkpoint and exit 75 (e.g. touch a file the trainer polls).
+  Without the hook, items leave at their own deadline; either way the idle replacement node is
+  kept for them, and an emptied expiring allocation is released at once.
 - **Wake the parent when results land:** `--notify-done REGEX` (pool.env/plugin `NOTIFY_DONE_REGEX`)
   adds one `item_done` alert (msg = last `PROGRESS_REGEX` line) per exit-0 item whose name matches.
 - **Alerts:** the watchdog (every 150 s; driver and watchdog restart each other) appends to
