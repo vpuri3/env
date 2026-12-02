@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """fast-cp: multithreaded directory-tree copy (stdlib only; tqdm optional)."""
-import argparse, concurrent.futures as cf, os, shutil, sys, time
+import argparse, concurrent.futures as cf, fnmatch, os, shutil, sys, time
 from pathlib import Path
 
 try:
@@ -31,6 +31,11 @@ def same(s, d, follow):
     return False
 
 
+def excluded(rel, globs):
+    r = rel.as_posix()
+    return any(fnmatch.fnmatchcase(r, g) for g in globs)
+
+
 def copy_one(s, d, follow):
     shutil.copy2(s, d, follow_symlinks=follow)
     return 0 if (os.path.islink(s) and not follow) else os.stat(s).st_size
@@ -45,6 +50,9 @@ def main():
     p.add_argument("--skip-existing", action="store_true", help="skip files already present with same size")
     p.add_argument("--follow-symlinks", action="store_true", help="copy symlink targets instead of links")
     p.add_argument("--dry-run", action="store_true", help="only print file/dir/byte counts")
+    p.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                   help="skip files/dirs whose path relative to src matches GLOB (fnmatch, '*' crosses '/'); "
+                        "an excluded dir is not descended into; repeatable")
     a = p.parse_args()
     src, dst = Path(os.path.expanduser(a.src)), Path(os.path.expanduser(a.dst))
     if not src.is_dir():
@@ -57,10 +65,14 @@ def main():
     items, dirs, nbytes = [], [], 0
     for root, dnames, fnames in os.walk(src, followlinks=follow):
         rel = Path(root).relative_to(src)
+        if a.exclude:
+            dnames[:] = [n for n in dnames if not excluded(rel / n, a.exclude)]
         dirs.append(dst / rel)
         if not follow:  # dir symlinks are copied as links
             fnames = fnames + [n for n in dnames if os.path.islink(os.path.join(root, n))]
         for n in fnames:
+            if a.exclude and excluded(rel / n, a.exclude):
+                continue
             s, d = Path(root) / n, dst / rel / n
             if a.skip_existing and same(s, d, follow):
                 continue
