@@ -9,11 +9,11 @@
  *     +staged, ~modified, ?untracked, ↑ahead/↓behind upstream (no arrows without one),
  *     ≡stash entries; `git clean` when there is nothing to report
  *   lanes: 1 conflict, 1 working, 2 to merge, 1 merged
- *     agent-lane worktrees (<main checkout>/.worktrees/*) other than this checkout:
+ *     agent-lane worktrees (<main checkout>/worktrees/*, or the old .worktrees/*) other than this checkout:
  *     conflict = conflicted files or a detached HEAD (a stopped `agent-lane merge` rebase);
  *     working = uncommitted changes; to merge = commits not in this checkout's HEAD;
  *     merged = nothing left to merge (`agent-lane rm` it); missing = its directory is gone
- *   1 other worktree        worktrees outside .worktrees/ (not the main checkout, not this one)
+ *   1 other worktree        worktrees outside the lane dirs (not the main checkout, not this one)
  *   2 unmerged lane branches  lane/* branches with no worktree and commits not in HEAD
  *
  * Colors (pi theme tokens, so they follow the theme): REBASE/MERGE… warning, !conflicts error,
@@ -128,7 +128,7 @@ export async function readGit(cwd: string, run: Run = runGit): Promise<GitState 
 	const [top, gitDir, commonDir] = paths ?? [];
 	if (!top || !gitDir || !commonDir) return undefined;
 	const mainRoot = basename(commonDir) === ".git" ? dirname(commonDir) : top;
-	const lanesDir = `${mainRoot}/.worktrees/`;
+	const lanesDirs = [`${mainRoot}/worktrees/`, `${mainRoot}/.worktrees/`];
 
 	const [status, worktreesOut, unmergedOut, stashOut] = await Promise.all([
 		run(["--no-optional-locks", "status", "--porcelain=v2", "--branch"], cwd),
@@ -140,10 +140,10 @@ export async function readGit(cwd: string, run: Run = runGit): Promise<GitState 
 	const worktrees = parseWorktrees(worktreesOut ?? "");
 	const unmerged = new Set((unmergedOut ?? "").split("\n").filter(Boolean));
 
-	const laneTrees = worktrees.filter((w) => w.path.startsWith(lanesDir) && w.path !== top);
+	const laneTrees = worktrees.filter((w) => lanesDirs.some((d) => w.path.startsWith(d)) && w.path !== top);
 	const lanes = await Promise.all(
 		laneTrees.map(async (w): Promise<{ name: string; state: LaneState }> => {
-			const name = w.path.slice(lanesDir.length);
+			const name = w.path.slice(w.path.lastIndexOf("/") + 1);
 			if (w.prunable || !existsSync(w.path)) return { name, state: "missing" };
 			if (w.detached) return { name, state: "conflict" };
 			const s = parseStatus((await run(["--no-optional-locks", "status", "--porcelain=v2"], w.path)) ?? "");
@@ -159,7 +159,7 @@ export async function readGit(cwd: string, run: Run = runGit): Promise<GitState 
 		op: gitOp(gitDir),
 		stash: Number(stashOut?.trim()) || 0,
 		lanes,
-		otherWorktrees: worktrees.filter((w, i) => i > 0 && w.path !== top && !w.path.startsWith(lanesDir)).length,
+		otherWorktrees: worktrees.filter((w, i) => i > 0 && w.path !== top && !lanesDirs.some((d) => w.path.startsWith(d))).length,
 		strayLaneBranches: [...unmerged].filter((b) => !checkedOut.has(b)).length,
 	};
 }

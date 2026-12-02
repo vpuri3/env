@@ -56,7 +56,7 @@ base_path="/usr/bin:/bin:/usr/sbin:/sbin"
 # (bootstrap and the checks never write a repo file in place), or a copy where cp -l is missing.
 template="$work/env-template"
 mkdir -p "$template"
-(cd "$repo" && tar --exclude=./.git --exclude=./.worktrees --exclude='.bootstrap-test.*' --exclude=./bin/gh -cf - .) | (cd "$template" && tar -xf -)
+(cd "$repo" && tar --exclude=./.git --exclude=./.worktrees --exclude=./worktrees --exclude='.bootstrap-test.*' --exclude=./bin/gh -cf - .) | (cd "$template" && tar -xf -)
 git init -q "$template"
 
 new_home() {
@@ -189,7 +189,7 @@ check "pi global AGENTS.md linked into repo" [ "$(readlink "$home/.pi/agent/AGEN
 check "scout agent matches repo" cmp -s "$home/env/pi/agents/scout.md" "$home/.pi/agent/subagent-manager/agents/scout.md"
 check "coder-low agent matches repo" cmp -s "$home/env/pi/agents/coder-low.md" "$home/.pi/agent/subagent-manager/agents/coder-low.md"
 check "coder-fast agent matches repo" cmp -s "$home/env/pi/agents/coder-fast.md" "$home/.pi/agent/subagent-manager/agents/coder-fast.md"
-check "lane worktrees not copied into test homes" is_absent "$home/env/.worktrees"
+check "lane worktrees not copied into test homes" is_absent "$home/env/worktrees"
 check "agent-lane executable in ~/bin" is_exec_file "$home/bin/agent-lane"
 check "slurm-operator agent is a real file" is_real_file "$home/.pi/agent/subagent-manager/agents/slurm-operator.md"
 check "slurm-operator agent matches repo" cmp -s "$home/env/pi/agents/slurm-operator.md" "$home/.pi/agent/subagent-manager/agents/slurm-operator.md"

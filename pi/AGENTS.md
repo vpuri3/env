@@ -27,9 +27,13 @@ spawn or in config, without asking the user.
 ## Lanes: one writer per worktree
 
 - Before spawning more than one writer in a git repo, give each its own worktree:
-  `agent-lane new <lane>` prints the directory (`<repo>/.worktrees/<lane>`, branch
-  `lane/<lane>`; `.worktrees/` is kept out of git via `.git/info/exclude`). Put that path in the task: "work only in DIR; commit there; don't merge".
+  `agent-lane new <lane>` prints the directory (`<repo>/worktrees/<lane>`, branch
+  `lane/<lane>`; `worktrees/` is kept out of git via `.git/info/exclude`). Put that path in the task: "work only in DIR; commit there; don't merge".
   A single writer can use the main checkout if nobody else is editing it.
+- Every worktree an agent creates (lanes, long-lived feature-branch checkouts, PR checkouts)
+  lives under `<repo>/worktrees/<name>` in the main checkout, excluded via `.git/info/exclude`,
+  so the user can browse it from the repo root. Never create sibling checkouts
+  (`../<repo>-<branch>`) or hidden dirs.
 - Split lanes by files, and list each lane's owned files in its task. Two lanes that must
   edit the same file are one lane, or run one after the other.
 - Untracked files (venvs, `node_modules`, local config) are not copied into a lane. Say in

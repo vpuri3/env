@@ -2,7 +2,7 @@
 # Git worktrees for parallel agent lanes: one worktree and branch per writer, so
 # coders running at the same time never share a working tree.
 #
-#   agent-lane new <lane> [base]   create <repo>/.worktrees/<lane> on branch lane/<lane>
+#   agent-lane new <lane> [base]   create <repo>/worktrees/<lane> on branch lane/<lane>
 #                                  (base: HEAD of the checkout you run it from)
 #   agent-lane path <lane>         print the lane's directory
 #   agent-lane list                lanes with commits ahead/behind and dirty state
@@ -12,17 +12,18 @@
 #
 # "This checkout" is the worktree you run the command in: the main checkout, or a
 # lane that has its own sub-lanes (a lead coder fanning out to workers). All lanes,
-# sub-lanes too, live in the main checkout's .worktrees/ (~/env/.worktrees/<lane>);
-# `new` adds /.worktrees/ to .git/info/exclude, so git status, rg and fd skip them
-# without a .gitignore change. Untracked files (venvs, node_modules, local config)
-# are not copied into a new lane.
+# sub-lanes too, live in the main checkout's visible worktrees/ dir
+# (~/env/worktrees/<lane>); `new` adds /worktrees/ to .git/info/exclude, so git
+# status, rg and fd skip them without a .gitignore change. Lanes made under the old
+# hidden .worktrees/ are still found by path/list/merge/rm. Untracked files (venvs,
+# node_modules, local config) are not copied into a new lane.
 
 set -euo pipefail
 
 die() { echo "agent-lane: $*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 # The main checkout: parent of the shared git dir (works from inside a lane too).
@@ -37,7 +38,16 @@ main_root() {
 # The checkout the command runs in (main checkout or a lane).
 here() { git rev-parse --show-toplevel 2>/dev/null || die "not inside a git work tree"; }
 
-lanes_root() { echo "$(main_root)/.worktrees"; }
+lanes_root() { echo "$(main_root)/worktrees"; }
+# Lanes created before the move to the visible worktrees/ dir.
+old_lanes_root() { echo "$(main_root)/.worktrees"; }
+
+# Directory of an existing lane: worktrees/<lane>, else the old .worktrees/<lane>.
+lane_dir() {
+    local dir="$(lanes_root)/$1"
+    [ -d "$dir" ] || [ ! -d "$(old_lanes_root)/$1" ] || dir="$(old_lanes_root)/$1"
+    echo "$dir"
+}
 
 check_name() {
     case "$1" in
@@ -45,13 +55,13 @@ check_name() {
     esac
 }
 
-# Keep .worktrees/ out of git status (and rg/fd, which read the exclude file)
+# Keep worktrees/ out of git status (and rg/fd, which read the exclude file)
 # without touching the repository's tracked .gitignore.
 exclude_lanes() {
     local exclude
     exclude="$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"
     mkdir -p "$(dirname "$exclude")"
-    grep -qxF '/.worktrees/' "$exclude" 2>/dev/null || printf '/.worktrees/\n' >> "$exclude"
+    grep -qxF '/worktrees/' "$exclude" 2>/dev/null || printf '/worktrees/\n' >> "$exclude"
 }
 
 cmd_new() {
@@ -72,20 +82,21 @@ cmd_new() {
 cmd_path() {
     local lane="${1:-}" dir
     check_name "$lane"
-    dir="$(lanes_root)/$lane"
+    dir=$(lane_dir "$lane")
     [ -d "$dir" ] || die "no lane '$lane' ($dir)"
     echo "$dir"
 }
 
 cmd_list() {
-    local lanes target line dir lane ahead behind dirty
+    local lanes old target line dir lane ahead behind dirty
     lanes=$(lanes_root)
+    old=$(old_lanes_root)
     target=$(git symbolic-ref --quiet --short HEAD || echo HEAD)
     git worktree list --porcelain | while IFS= read -r line; do
         case "$line" in
-            "worktree $lanes/"*)
+            "worktree $lanes/"* | "worktree $old/"*)
                 dir=${line#worktree }
-                lane=${dir#"$lanes/"}
+                lane=${dir##*/}
                 read -r behind ahead < <(git -C "$dir" rev-list --left-right --count "$target...HEAD")
                 dirty=$([ -n "$(git -C "$dir" status --porcelain)" ] && echo " dirty" || true)
                 printf '%-28s +%s -%s vs %s%s  %s\n' "$lane" "$ahead" "$behind" "$target" "$dirty" "$dir"
@@ -119,7 +130,7 @@ cmd_rm() {
     lane="${1:-}"
     check_name "$lane"
     root=$(main_root)
-    dir="$(lanes_root)/$lane"
+    dir=$(lane_dir "$lane")
     if [ -d "$dir" ]; then
         if [ "$force" = 1 ]; then
             git -C "$root" worktree remove --force "$dir"
@@ -136,7 +147,7 @@ cmd_rm() {
             echo "agent-lane: kept unmerged branch lane/$lane (delete with agent-lane rm -f $lane)" >&2
         fi
     fi
-    rmdir "$(lanes_root)" 2>/dev/null || true
+    rmdir "$(lanes_root)" "$(old_lanes_root)" 2>/dev/null || true
 }
 
 cmd="${1:-}"
