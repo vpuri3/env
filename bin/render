@@ -1,0 +1,210 @@
+#!/bin/bash
+# render: queue images/PDFs for viewing in Preview on the Mac (see --help).
+set -uo pipefail
+
+RENDER_DIR="${RENDER_DIR:-$HOME/.cache/render}"
+EXTS="png jpg jpeg gif bmp tif tiff webp heic svg pdf eps"
+
+usage() {
+    cat <<'USAGE'
+usage: render FILE...            queue FILE(s) for opening on the Mac
+       render --watch FILE...    queue open and re-send whenever the file changes (24 h)
+       render --unwatch FILE...  stop watching FILE(s)
+       render --unwatch-all      clear all watches
+       render --list-watches     print watched paths
+       render --status           "connected (host, Ns ago)" or "no viewer connected"; exit 0/1
+       render --follow           stream protocol lines (used by the Mac watcher over ssh)
+Images and PDFs: png jpg jpeg gif bmp tif tiff webp heic svg pdf eps.
+State lives in $RENDER_DIR (default ~/.cache/render).
+USAGE
+}
+
+die() { echo "render: $*" >&2; exit 2; }
+
+host() { hostname -s 2>/dev/null || hostname; }
+
+mtime_size() { # mtime and size of $1, or fails
+    if [ "$(uname -s)" = Darwin ]; then stat -f '%m %z' "$1" 2>/dev/null; else stat -c '%Y %s' "$1" 2>/dev/null; fi
+}
+
+inode_size() { # $2 = L: follow symlinks (for /dev/fd/N)
+    if [ "$(uname -s)" = Darwin ]; then stat ${2:+-L} -f '%i %z' "$1" 2>/dev/null; else stat ${2:+-L} -c '%i %s' "$1" 2>/dev/null; fi
+}
+
+abspath() { realpath "$1" 2>/dev/null || readlink -f "$1" 2>/dev/null; }
+
+# Validate args into the global array ABS (absolute paths); exit 2 on any problem.
+resolve_files() {
+    local f p ext
+    ABS=()
+    [ "$#" -gt 0 ] || die "no files given"
+    for f in "$@"; do
+        case "$f" in *$'\t'* | *$'\n'*) die "path contains a tab or newline: $f" ;; esac
+        [ -e "$f" ] || die "no such file: $f"
+        [ -d "$f" ] && die "is a directory: $f"
+        [ -r "$f" ] || die "not readable: $f"
+        ext="${f##*.}"
+        ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]')
+        case " $EXTS " in *" $ext "*) ;; *) die "unsupported file type (Preview can't show it): $f" ;; esac
+        p=$(abspath "$f") || die "cannot resolve: $f"
+        case "$p" in *$'\t'* | *$'\n'*) die "path contains a tab or newline: $p" ;; esac
+        ABS+=("$p")
+    done
+}
+
+viewer_age() { # prints age in seconds of the newest heartbeat; fails if none
+    local f m now best=""
+    now=$(date +%s)
+    for f in "$RENDER_DIR"/viewer.*; do
+        [ -e "$f" ] || continue
+        m=$(mtime_size "$f") || continue
+        m=${m%% *}
+        if [ -z "$best" ] || [ $((now - m)) -lt "$best" ]; then best=$((now - m)); fi
+    done
+    [ -n "$best" ] && echo "$best"
+}
+
+viewer_host() {
+    local f m now best="" bh=""
+    now=$(date +%s)
+    for f in "$RENDER_DIR"/viewer.*; do
+        [ -e "$f" ] || continue
+        m=$(mtime_size "$f") || continue
+        m=${m%% *}
+        if [ -z "$best" ] || [ $((now - m)) -lt "$best" ]; then best=$((now - m)); bh=${f##*/viewer.}; fi
+    done
+    echo "$bh"
+}
+
+cmd_status() {
+    local age
+    if age=$(viewer_age) && [ "$age" -le 30 ]; then
+        echo "connected ($(viewer_host), ${age}s ago)"
+    else
+        echo "no viewer connected"
+        return 1
+    fi
+}
+
+# Rewrite watches: keep entries <24 h old, drop paths in $@ (removals), add ABS paths if ADD=1.
+rewrite_watches() {
+    local w="$RENDER_DIR/watches" tmp now t p keep r
+    now=$(date +%s)
+    tmp="$w.tmp.$$"
+    : >"$tmp"
+    if [ -f "$w" ]; then
+        while IFS=$'\t' read -r t p; do
+            [ -n "$p" ] || continue
+            case "$t" in '' | *[!0-9]*) continue ;; esac
+            [ $((now - t)) -lt 86400 ] || continue
+            keep=1
+            for r in "$@"; do [ "$r" = "$p" ] && keep=0; done
+            [ "$keep" = 1 ] && printf '%s\t%s\n' "$t" "$p" >>"$tmp"
+        done <"$w"
+    fi
+    if [ "${ADD:-0}" = 1 ]; then
+        for p in "${ABS[@]}"; do printf '%s\t%s\n' "$now" "$p" >>"$tmp"; done
+    fi
+    mv -f "$tmp" "$w"
+}
+
+queue_files() {
+    local q="$RENDER_DIR/queue" id out="" p size age
+    id="$(date +%s)-$(host)-$$"
+    for p in "${ABS[@]}"; do out+="$id"$'\t'"open"$'\t'"$p"$'\n'; done
+    if [ -f "$q" ]; then
+        size=$(inode_size "$q") && size=${size#* }
+        [ "${size:-0}" -gt 1048576 ] && mv -f "$q" "$q.old"
+    fi
+    printf '%s' "$out" >>"$q"
+    if age=$(viewer_age) && [ "$age" -le 30 ]; then
+        echo "render: sent ${#ABS[@]} file(s) to the Mac viewer"
+    else
+        echo "render: no Mac viewer connected (is render-watch running on the Mac?); queued anyway" >&2
+    fi
+}
+
+cmd_follow() {
+    export LC_ALL=C
+    local q="$RENDER_DIR/queue" w="$RENDER_DIR/watches" hb h
+    local ino off cur cino csize data comp rest id verb p t nextping=0 now
+    local -A seen=()
+    h=$(host)
+    hb="$RENDER_DIR/viewer.$h"
+    trap 'rm -f "$hb"' EXIT
+    trap 'exit 0' TERM INT HUP
+    printf 'hello\t%s\n' "$h" || exit 0
+    if cur=$(inode_size "$q"); then ino=${cur% *}; off=${cur#* }; else ino=""; off=0; fi
+    while :; do
+        now=$(date +%s)
+        if [ "$now" -ge "$nextping" ]; then
+            : >"$hb"
+            printf 'ping\n' || exit 0
+            nextping=$((now + 5))
+        fi
+        # Open first: close-to-open consistency makes NFS revalidate attributes; stat the fd.
+        if exec 3<"$q" 2>/dev/null; then
+            cur=$(inode_size /dev/fd/3 L)
+            cino=${cur% *}; csize=${cur#* }
+            if [ "$cino" != "$ino" ] || [ "$csize" -lt "$off" ]; then ino=$cino; off=0; fi
+            if [ "$csize" -gt "$off" ]; then
+                data=$(tail -c +$((off + 1)) <&3 2>/dev/null; echo x)
+                data=${data%x}
+                case "$data" in
+                    *$'\n'*)
+                        rest=${data##*$'\n'}
+                        comp=${data%"$rest"}
+                        off=$((off + ${#comp}))
+                        while IFS=$'\t' read -r id verb p; do
+                            if [ -n "$id" ] && [ "$verb" = open ] && [ -n "$p" ]; then
+                                printf 'open\t%s\t%s\n' "$id" "$p" || exit 0
+                            fi
+                        done <<<"${comp%$'\n'}"
+                        ;;
+                esac
+            fi
+            exec 3<&-
+        fi
+        if [ -f "$w" ]; then
+            while IFS=$'\t' read -r t p; do
+                [ -n "$p" ] || continue
+                cur=$(mtime_size "$p") || continue
+                if [ -z "${seen[$p]+x}" ]; then
+                    seen[$p]=$cur
+                elif [ "${seen[$p]}" != "$cur" ]; then
+                    seen[$p]=$cur
+                    printf 'changed\t%s\n' "$p" || exit 0
+                fi
+            done <"$w"
+        fi
+        sleep 0.5
+    done
+}
+
+main() {
+    local mode=open
+    case "${1:-}" in
+        -h | --help) usage; return 0 ;;
+        '') usage >&2; return 2 ;;
+        --status) cmd_status; return ;;
+        --follow) mkdir -p "$RENDER_DIR"; cmd_follow; return ;;
+        --list-watches) [ -f "$RENDER_DIR/watches" ] && cut -f2 "$RENDER_DIR/watches"; return 0 ;;
+        --unwatch-all) mkdir -p "$RENDER_DIR"; : >"$RENDER_DIR/watches"; return 0 ;;
+        --unwatch) mode=unwatch; shift ;;
+        --watch) mode=watch; shift ;;
+        -*) die "unknown option: $1" ;;
+    esac
+    resolve_files "$@"
+    if [ "$(uname -s)" = Darwin ]; then
+        [ "$mode" = unwatch ] && return 0
+        exec open -a Preview "${ABS[@]}"
+    fi
+    mkdir -p "$RENDER_DIR"
+    case "$mode" in
+        unwatch) ADD=0 rewrite_watches "${ABS[@]}" ;;
+        watch) queue_files; ADD=1 rewrite_watches "${ABS[@]}" ;;
+        *) queue_files ;;
+    esac
+}
+
+main "$@"
