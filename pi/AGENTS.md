@@ -163,3 +163,12 @@ login node. Run `fast-rm --dry-run` first.
 For usage and lookups on shared filesystems use `fast-du PATH... [--depth N --top K --owner USER]` and
 `fast-find PATH... [--name GLOB --size +N --older-than DAYS -0]` (same compute-node rule; never plain
 `du` / `find` over big trees, never on the login node). Pipe `fast-find -0` into `xargs -0 fast-rm`.
+
+## PRs and technical writing
+
+For PR descriptions, technical notes and any technical prose, follow
+`~/.agents/skills/pr-writing/SKILL.md`: peer-engineer voice, straight into the mechanism,
+no filler, no repeated numbers, tables for benchmarks. It also defines the default PR diff
+annotation pass: when opening or finalizing a PR, post one `COMMENT` review with brief inline
+comments on the non-test changes (never on tests unless asked), subject to any repo-specific
+rule that requires user OK before posting.
