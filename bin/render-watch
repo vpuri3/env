@@ -81,24 +81,36 @@ is_safe_path() {
     return 0
 }
 
+# Overwrite an existing file in place so its inode stays the same: Preview
+# tracks open documents by inode, so replacing via rename opens a new window.
+commit_file() {
+    local tmp="$1" local_path="$2"
+    if [ -f "$local_path" ]; then
+        cat "$tmp" > "$local_path" && rm -f "$tmp"
+    else
+        mv -f "$tmp" "$local_path"
+    fi
+}
+
 # fetch HOST REMOTE_PATH LOCAL_PATH
 fetch() {
     local host="$1" remote="$2" local_path="$3" tmp quoted err
     mkdir -p "$(dirname "$local_path")" || return 1
+    tmp="$local_path.render-watch.$$"
     if is_plain_path "$remote"; then
-        if err=$("${RSYNC_CMD[@]}" -t -e "${SSH_CMD[*]}" "$host:$remote" "$local_path" </dev/null 2>&1); then
+        if err=$("${RSYNC_CMD[@]}" -t -e "${SSH_CMD[*]}" "$host:$remote" "$tmp" </dev/null 2>&1) \
+            && commit_file "$tmp" "$local_path"; then
             return 0
         fi
     else
         # Old rsyncs hand the path to the remote shell unquoted; quote it ourselves.
         quoted="'$(printf '%s' "$remote" | sed "s/'/'\\\\''/g")'"
-        tmp="$local_path.render-watch.$$"
         if err=$("${SSH_CMD[@]}" "$host" "cat -- $quoted" </dev/null 2>&1 >"$tmp") \
-            && mv -f "$tmp" "$local_path"; then
+            && commit_file "$tmp" "$local_path"; then
             return 0
         fi
-        rm -f "$tmp"
     fi
+    rm -f "$tmp"
     log "could not copy $remote: $(printf '%s' "$err" | tail -n 1)"
     return 1
 }

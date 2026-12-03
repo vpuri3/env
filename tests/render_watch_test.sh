@@ -193,6 +193,15 @@ sleep 30
 EOF
 chmod +x "$FAKE_FOLLOW_DIR/host-beta"
 
+inode_of() {
+    stat -c %i "$1" 2>/dev/null || stat -f %i "$1"
+}
+
+# Pre-seed c.pdf in the cache so we can verify `changed` preserves its inode.
+mkdir -p "$RENDER_CACHE/alpha/data/plots"
+printf 'pdf-c-old' > "$RENDER_CACHE/alpha/data/plots/c.pdf"
+c_inode_before=$(inode_of "$RENDER_CACHE/alpha/data/plots/c.pdf")
+
 RENDER_WATCH_HOSTS="alpha=host-alpha beta=host-beta" "$RW" 2>"$W/watch.log" &
 PIDS+=("$!")
 
@@ -211,6 +220,8 @@ check_wait "changed calls RENDER_OPEN_BG" \
     grep -Fxq -- "$exp_changed" "$FAKE_OPEN_BG_LOG"
 check "changed file copied to mirrored cache" \
     [ "$(cat "$RENDER_CACHE/alpha/data/plots/c.pdf" 2>/dev/null)" = "pdf-c" ]
+check "changed preserves inode so Preview refreshes in place" \
+    [ "$(inode_of "$RENDER_CACHE/alpha/data/plots/c.pdf")" = "$c_inode_before" ]
 
 # Space-containing path via ssh cat fallback
 exp_space="$RENDER_CACHE/alpha/data/my dir/plot 1.png"
