@@ -377,6 +377,28 @@ rm "$home/gh-stub.log"
 check "install-gh re-run succeeds" gh_only
 check "install-gh re-run leaves a stored login alone" is_absent "$home/gh-stub.log"
 
+# render step: installs the launchd plist on Darwin, no-op on Linux.
+home=$(new_home only-render)
+render_out=$(run_in_home "$home" -- bash "$home/env/bootstrap.sh" --defaults --only render </dev/null 2>&1)
+render_rc=$?
+check "--only render succeeds" [ "$render_rc" = 0 ]
+plist="$home/Library/LaunchAgents/com.github.env.render-watch.plist"
+if [ "$os" = Darwin ]; then
+    check "render step writes launchd plist on Darwin" is_real_file "$plist"
+    check "render plist points to bin/render-watch" grep -Fq "<string>$home/env/bin/render-watch</string>" "$plist"
+    if command -v plutil >/dev/null 2>&1; then
+        check "render plist passes plutil -lint" plutil -lint "$plist" >/dev/null
+    elif command -v python3 >/dev/null 2>&1; then
+        check "render plist is well-formed XML" python3 -c "import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1])" "$plist"
+    fi
+    before_plist=$(cat "$plist")
+    check "--only render re-run succeeds" run_in_home "$home" -- bash "$home/env/bootstrap.sh" --defaults --only render </dev/null >/dev/null
+    check "render plist is idempotent" [ "$(cat "$plist")" = "$before_plist" ]
+else
+    check "render step prints skip info on Linux" grep -qi "macOS" <<< "$render_out"
+    check "render step creates no plist on Linux" is_absent "$plist"
+fi
+
 ###
 ### refusals: nothing may be written
 ###

@@ -29,7 +29,7 @@ BACKUP_DIR=""
 LEGACY_PY_WD=""
 ONLY_STEPS=""
 ONLY=0
-STEP_NAMES="dotfiles editors git ssh codex pi skills shell macos install-nvim install-uv install-codex install-claude install-pi install-gh"
+STEP_NAMES="dotfiles editors git ssh codex pi skills shell macos render install-nvim install-uv install-codex install-claude install-pi install-gh"
 
 usage() {
     cat << 'EOF'
@@ -42,7 +42,7 @@ Usage: ~/env/bootstrap.sh [--defaults] [--skip-installs] [--only STEP,...]
                    Skips the machine questions and everything else.
 
 Steps for --only:
-  dotfiles editors git ssh codex pi skills shell macos
+  dotfiles editors git ssh codex pi skills shell macos render
   install-nvim install-uv install-codex install-claude install-pi install-gh
 EOF
 }
@@ -955,6 +955,70 @@ configure_macos() {
     defaults write -g ApplePressAndHoldEnabled -bool false
 }
 
+xml_escape() {
+    printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
+}
+
+render_watch_plist() {
+    local prog log
+    prog=$(xml_escape "$ENV_REPO_DIR/bin/render-watch")
+    log=$(xml_escape "$HOME/Library/Logs/env-render-watch.log")
+    cat << EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.github.env.render-watch</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$prog</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>$log</string>
+    <key>StandardErrorPath</key>
+    <string>$log</string>
+</dict>
+</plist>
+EOF
+}
+
+configure_render() {
+    local plist tmp changed=0 uid
+    if [ "$(uname -s)" != Darwin ]; then
+        info "render-watch launchd agent is macOS-only; skipping on $(uname -s)"
+        return 0
+    fi
+    mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+    plist="$HOME/Library/LaunchAgents/com.github.env.render-watch.plist"
+    tmp=$(mktemp "$HOME/Library/LaunchAgents/.render-watch.plist.XXXXXX")
+    render_watch_plist > "$tmp"
+    if [ ! -f "$plist" ] || ! cmp -s "$tmp" "$plist"; then
+        mv -f "$tmp" "$plist"
+        changed=1
+    else
+        rm -f "$tmp"
+    fi
+    # Never touch the real launchd session from throwaway test homes.
+    if [ "${ENV_BOOTSTRAP_TEST:-0}" = 1 ]; then
+        return 0
+    fi
+    uid=$(id -u)
+    if [ "$changed" = 1 ] || ! launchctl print "gui/$uid/com.github.env.render-watch" >/dev/null 2>&1; then
+        launchctl bootout "gui/$uid" "$plist" 2>/dev/null || true
+        launchctl bootstrap "gui/$uid" "$plist" || warn "could not load $plist with launchctl"
+    fi
+}
+
 ###
 ### optional user-local installs (all under ~/.local)
 ###
@@ -1579,6 +1643,7 @@ run_step() {
         skills) configure_skills ;;
         shell) configure_shell_startup ;;
         macos) configure_macos ;;
+        render) configure_render ;;
         install-nvim) maybe_install_neovim ;;
         install-uv) maybe_install_uv ;;
         install-codex) maybe_install_codex ;;
@@ -1647,6 +1712,7 @@ main() {
     configure_skills
     configure_shell_startup
     configure_macos
+    configure_render
 
     if [ "$SKIP_INSTALLS" != 1 ]; then
         install_tools

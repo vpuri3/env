@@ -28,7 +28,7 @@ docs and skills use placeholders (`mycluster`, `/project/me`).
 | --- | --- |
 | `bootstrap.sh` | sets up a machine; re-runnable |
 | `shellrc`, `vars.sh`, `aliases.sh` | shell startup (bash + zsh); `aliases.sh` is interactive-only |
-| `bin/` | small scripts on `PATH`; `env-deploy` sets up clusters from the laptop (and forwards the laptop's gh token); `sjob` drives Slurm (site values only via `SJOB_*` env / `~/.config/env/slurm.sh`); `bin/gh` is the GitHub CLI binary installed by bootstrap's `install-gh` step (gitignored, never commit it) |
+| `bin/` | small scripts on `PATH`; `env-deploy` sets up clusters from the laptop (and forwards the laptop's gh token); `sjob` drives Slurm (site values only via `SJOB_*` env / `~/.config/env/slurm.sh`); `render` / `render-watch` open cluster images and PDFs in Preview on macOS; `bin/gh` is the GitHub CLI binary installed by bootstrap's `install-gh` step (gitignored, never commit it) |
 | `nvim/` | Neovim config; `nvconf` (terminal) vs `nvconf_vscode` (vscode-neovim) |
 | `vimrc`, `tmux.conf`, `emacs.conf` | symlinked dotfiles |
 | `vscode_settings.json`, `vscode_keybindings.json` | linked into Cursor and VS Code |
@@ -38,6 +38,8 @@ docs and skills use placeholders (`mycluster`, `/project/me`).
 | `tests/bootstrap_test.sh` | bootstraps throwaway homes and checks the result |
 | `tests/pi_fleet_test.sh` | runs the pi-fleet tests (`tests/pi-fleet/*.test.ts`, node's test runner) |
 | `tests/agent_lane_test.sh` | tests `bin/agent-lane` in a throwaway repository |
+| `tests/render_test.sh` | tests `bin/render` (queue, watches, `--status`, `--follow`) |
+| `tests/render_watch_test.sh` | tests `bin/render-watch` (grouping, `changed`, reconnect, multi-cluster, plist XML) |
 
 ## Rules for `bootstrap.sh`
 

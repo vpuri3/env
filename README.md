@@ -209,6 +209,32 @@ told so. Any keypress cancels the countdown. In the session's nvim, files are
 read-only: `:w!` saves and tells pi with your next message, and `:w!!` saves
 and tells it now. See [docs/nvim.md](docs/nvim.md#paired-nvim-pi-fleet).
 
+## Viewing cluster images and PDFs (`render`)
+
+When running `pi` or `pf` over ssh on a cluster, `/render FILE...` (or
+`render FILE...` from any shell on a login or compute node, or the agent's
+`render` tool) opens images and PDFs in **Preview** on your Mac. No inline
+terminal graphics or X11 forwarding are needed.
+
+- **Cluster side (`bin/render`):** appends paths to `$HOME/.cache/render/queue`
+  (shared over NFS across login and compute nodes). Supports `--watch FILE...`
+  (re-sends whenever the file changes), `--unwatch`, `--unwatch-all`,
+  `--list-watches`, and `--status`. On macOS, `render FILE...` opens Preview
+  directly.
+- **Mac side (`bin/render-watch`):** a user-level launchd agent installed on
+  macOS by `~/env/bootstrap.sh --only render`
+  (`~/Library/LaunchAgents/com.github.env.render-watch.plist`). For every
+  cluster in `~/.config/env/clusters/*.sh`, it keeps one key-authenticated ssh
+  connection running `~/env/bin/render --follow`, copies requested files to
+  `~/Library/Caches/env-render/<cluster>/...` via `rsync`, and opens them in
+  Preview (`open -g -a Preview` for watched updates so focus is not stolen).
+- **Logs & troubleshooting:** watcher logs go to
+  `~/Library/Logs/env-render-watch.log` on the Mac. On the cluster, run
+  `render --status` to check whether the Mac watcher's heartbeat is active; if
+  it reports `no viewer connected`, check that `launchctl print
+  gui/$(id -u)/com.github.env.render-watch` is running on the Mac and that
+  passwordless ssh to the cluster works.
+
 ## Python work directory and caches
 
 `PY_WD` (asked once, saved in `local.sh`) holds code and must be on persistent

@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# Mac side of `render`: opens images and PDFs that `render FILE...` queued on a
+# cluster in Preview. Keeps one ssh connection per cluster running
+# `~/env/bin/render --follow`, copies each requested file into a local cache with
+# rsync and opens it. Run by launchd (bootstrap's `render` step); logs go to
+# stderr (~/Library/Logs/env-render-watch.log under launchd).
+#
+#   render-watch        watch every cluster in ~/.config/env/clusters/*.sh (SSH_HOST)
+#   render-watch -h     this help
+#
+# Environment (defaults in brackets; mainly for tests):
+#   RENDER_WATCH_HOSTS  "name=sshhost ..." instead of the cluster files
+#   RENDER_CACHE        local copies [~/Library/Caches/env-render]; a file lands
+#                       in $RENDER_CACHE/<cluster>/<path on the cluster>
+#   RENDER_SSH          ssh command [ssh]
+#   RENDER_RSYNC        rsync command [rsync]
+#   RENDER_OPEN         opens a group of files [open -a Preview]
+#   RENDER_OPEN_BG      re-opens a changed file without focus [open -g -a Preview]
+#   RENDER_WATCH_BACKOFF_MIN, RENDER_WATCH_BACKOFF_MAX   reconnect delay, s [5, 60]
+#   RENDER_WATCH_STALE  reconnect after this many seconds without a line [30]
+#
+# Must run under macOS's /bin/bash 3.2: no associative arrays, integer `read -t`
+# there, and no empty "${array[@]}" under set -u.
+
+set -o pipefail
+
+usage() {
+    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "${1:-}" in
+    -h|--help) usage; exit 0 ;;
+    "") ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+RENDER_CACHE="${RENDER_CACHE:-$HOME/Library/Caches/env-render}"
+RENDER_SSH="${RENDER_SSH:-ssh}"
+RENDER_RSYNC="${RENDER_RSYNC:-rsync}"
+RENDER_OPEN="${RENDER_OPEN:-open -a Preview}"
+RENDER_OPEN_BG="${RENDER_OPEN_BG:-open -g -a Preview}"
+BACKOFF_MIN="${RENDER_WATCH_BACKOFF_MIN:-5}"
+BACKOFF_MAX="${RENDER_WATCH_BACKOFF_MAX:-60}"
+STALE="${RENDER_WATCH_STALE:-30}"
+REMOTE_CMD='~/env/bin/render --follow'
+TAB=$(printf '\t')
+
+# A group of `open` lines ends at the next line with another id or verb, or
+# after this long without a line. bash 3.2's `read -t` takes whole seconds only.
+if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then IDLE=0.3; else IDLE=1; fi
+
+SSH_OPTS="-o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3"
+SSH_OPTS="$SSH_OPTS -o ControlMaster=auto -o ControlPath=~/.ssh/cm-render-%C -o ControlPersist=10m"
+read -r -a SSH_CMD <<< "$RENDER_SSH $SSH_OPTS"
+read -r -a RSYNC_CMD <<< "$RENDER_RSYNC"
+read -r -a OPEN_CMD <<< "$RENDER_OPEN"
+read -r -a OPEN_BG_CMD <<< "$RENDER_OPEN_BG"
+
+NAME=""  # cluster of the current watcher process (for log lines)
+log() {
+    printf '%s render-watch%s: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${NAME:+ [$NAME]}" "$*" >&2
+}
+
+# Paths rsync and the remote shell take as they are; others are fetched with cat.
+is_plain_path() {
+    case "$1" in
+        *[!A-Za-z0-9._/+@,=-]*) return 1 ;;
+    esac
+    return 0
+}
+
+# An absolute path that cannot climb out of the cache directory.
+is_safe_path() {
+    case "$1" in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    case "/$1/" in
+        */../*|*/./*) return 1 ;;
+    esac
+    return 0
+}
+
+# fetch HOST REMOTE_PATH LOCAL_PATH
+fetch() {
+    local host="$1" remote="$2" local_path="$3" tmp quoted err
+    mkdir -p "$(dirname "$local_path")" || return 1
+    if is_plain_path "$remote"; then
+        if err=$("${RSYNC_CMD[@]}" -t -e "${SSH_CMD[*]}" "$host:$remote" "$local_path" </dev/null 2>&1); then
+            return 0
+        fi
+    else
+        # Old rsyncs hand the path to the remote shell unquoted; quote it ourselves.
+        quoted="'$(printf '%s' "$remote" | sed "s/'/'\\\\''/g")'"
+        tmp="$local_path.render-watch.$$"
+        if err=$("${SSH_CMD[@]}" "$host" "cat -- $quoted" </dev/null 2>&1 >"$tmp") \
+            && mv -f "$tmp" "$local_path"; then
+            return 0
+        fi
+        rm -f "$tmp"
+    fi
+    log "could not copy $remote: $(printf '%s' "$err" | tail -n 1)"
+    return 1
+}
+
+GROUP_ID=""
+GROUP_PATHS=()
+
+flush_group() {
+    local host="$1" path local_path locals=()
+    if [ "${#GROUP_PATHS[@]}" -eq 0 ]; then
+        GROUP_ID=""
+        return 0
+    fi
+    for path in "${GROUP_PATHS[@]}"; do
+        local_path="$RENDER_CACHE/$NAME$path"
+        if fetch "$host" "$path" "$local_path"; then
+            locals+=("$local_path")
+        fi
+    done
+    GROUP_ID=""
+    GROUP_PATHS=()
+    if [ "${#locals[@]}" -gt 0 ]; then
+        log "open ${#locals[@]} file(s)"
+        "${OPEN_CMD[@]}" "${locals[@]}" </dev/null >&2 || log "open failed: ${OPEN_CMD[*]}"
+    fi
+}
+
+# Reads protocol lines from stdin until EOF or STALE seconds of silence.
+# Sets GOT_HELLO=1 once the follower has greeted us.
+handle_stream() {
+    local host="$1" line status timeout rest id path
+    while :; do
+        if [ "${#GROUP_PATHS[@]}" -gt 0 ]; then timeout="$IDLE"; else timeout="$STALE"; fi
+        if IFS= read -r -t "$timeout" line; then
+            :
+        else
+            status=$?
+            if [ "$status" -gt 128 ] && [ "${#GROUP_PATHS[@]}" -gt 0 ]; then
+                flush_group "$host"
+                continue
+            fi
+            flush_group "$host"
+            if [ "$status" -gt 128 ]; then
+                log "no data for ${STALE}s; reconnecting"
+            fi
+            return 0
+        fi
+        case "$line" in
+            open"$TAB"*"$TAB"*)
+                rest="${line#open"$TAB"}"
+                id="${rest%%"$TAB"*}"
+                path="${rest#*"$TAB"}"
+                if [ -z "$id" ] || ! is_safe_path "$path"; then
+                    log "ignored malformed line: $line"
+                    continue
+                fi
+                if [ -n "$GROUP_ID" ] && [ "$id" != "$GROUP_ID" ]; then
+                    flush_group "$host"
+                fi
+                GROUP_ID="$id"
+                GROUP_PATHS+=("$path")
+                continue
+                ;;
+        esac
+        flush_group "$host"
+        case "$line" in
+            ping) ;;
+            hello"$TAB"*)
+                GOT_HELLO=1
+                log "connected to ${line#hello"$TAB"} via $host"
+                ;;
+            changed"$TAB"*)
+                path="${line#changed"$TAB"}"
+                if ! is_safe_path "$path"; then
+                    log "ignored malformed line: $line"
+                    continue
+                fi
+                if fetch "$host" "$path" "$RENDER_CACHE/$NAME$path"; then
+                    log "changed: $path"
+                    "${OPEN_BG_CMD[@]}" "$RENDER_CACHE/$NAME$path" </dev/null >&2 \
+                        || log "open failed: ${OPEN_BG_CMD[*]}"
+                fi
+                ;;
+            *) log "ignored malformed line: $line" ;;
+        esac
+    done
+}
+
+SSH_PID=""
+SLEEP_PID=""
+stop_cluster() {
+    if [ -n "$SSH_PID" ]; then kill "$SSH_PID" 2>/dev/null; fi
+    if [ -n "$SLEEP_PID" ]; then kill "$SLEEP_PID" 2>/dev/null; fi
+    exit 0
+}
+
+# Reconnect loop for one cluster; runs in its own background process.
+watch_cluster() {
+    local host="$1" backoff="$BACKOFF_MIN" fails=0 fifo="$TMP/$NAME.fifo" errfile="$TMP/$NAME.err" status
+    trap stop_cluster TERM INT HUP
+    while :; do
+        rm -f "$fifo"
+        mkfifo "$fifo" || { log "mkfifo $fifo failed"; exit 1; }
+        "${SSH_CMD[@]}" "$host" "$REMOTE_CMD" </dev/null >"$fifo" 2>"$errfile" &
+        SSH_PID=$!
+        GOT_HELLO=0
+        handle_stream "$host" <"$fifo"
+        kill "$SSH_PID" 2>/dev/null
+        wait "$SSH_PID" 2>/dev/null
+        status=$?
+        SSH_PID=""
+        if [ "$GOT_HELLO" = 1 ]; then
+            backoff="$BACKOFF_MIN"
+            fails=0
+            log "disconnected (exit $status); reconnecting in ${backoff}s"
+        else
+            fails=$((fails + 1))
+            # Log the first failure and then about every half hour, not every minute.
+            if [ "$fails" = 1 ] || [ $((fails % 30)) = 0 ]; then
+                log "cannot follow $host (exit $status, attempt $fails): $(tail -n 1 "$errfile" 2>/dev/null)"
+            fi
+        fi
+        sleep "$backoff" &
+        SLEEP_PID=$!
+        wait "$SLEEP_PID"
+        SLEEP_PID=""
+        if [ "$GOT_HELLO" != 1 ]; then
+            backoff=$((backoff * 2))
+            if [ "$backoff" -gt "$BACKOFF_MAX" ]; then backoff="$BACKOFF_MAX"; fi
+        fi
+    done
+}
+
+# Prints "name=sshhost" per cluster.
+list_clusters() {
+    local entries entry file name
+    if [ -n "${RENDER_WATCH_HOSTS:-}" ]; then
+        read -r -a entries <<< "$RENDER_WATCH_HOSTS"
+        for entry in "${entries[@]}"; do
+            printf '%s\n' "$entry"
+        done
+        return 0
+    fi
+    for file in "$HOME"/.config/env/clusters/*.sh; do
+        [ -f "$file" ] || continue
+        name=$(basename "$file" .sh)
+        # shellcheck disable=SC1090
+        (SSH_HOST=""; . "$file" >/dev/null 2>&1; [ -z "$SSH_HOST" ] || printf '%s=%s\n' "$name" "$SSH_HOST")
+    done
+}
+
+main() {
+    local entry name host pids=() pid
+    TMP=$(mktemp -d "${TMPDIR:-/tmp}/render-watch.XXXXXX") || exit 1
+    mkdir -p "$RENDER_CACHE" || exit 1
+    while IFS= read -r entry; do
+        name="${entry%%=*}"
+        host="${entry#*=}"
+        case "$name" in
+            ""|.|..|*[!A-Za-z0-9._-]*)
+                log "skipping cluster with a bad name: $entry"
+                continue
+                ;;
+        esac
+        if [ -z "$host" ] || [ "$host" = "$entry" ]; then
+            log "skipping $entry: no ssh host"
+            continue
+        fi
+        log "watching $name ($host)"
+        (NAME="$name"; watch_cluster "$host") &
+        pids+=("$!")
+    done < <(list_clusters)
+
+    if [ "${#pids[@]}" -eq 0 ]; then
+        # launchd restarts us (KeepAlive); look again in a while.
+        log "no clusters with SSH_HOST in ~/.config/env/clusters/*.sh; checking again in 5 min"
+        rm -rf "$TMP"
+        sleep 300
+        exit 0
+    fi
+
+    trap 'for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null; done; wait; rm -rf "$TMP"; exit 0' TERM INT HUP
+    wait
+    rm -rf "$TMP"
+    exit 1
+}
+
+main
