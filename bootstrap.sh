@@ -211,7 +211,8 @@ backup_destination() {
 backup_copy() {
     local dest
     dest=$(backup_destination "$1")
-    cp -pL "$1" "$dest"
+    # Some NFS homes refuse to preserve modes on the copy; keep the content anyway.
+    cp -pL "$1" "$dest" 2>/dev/null || cp -L "$1" "$dest"
 }
 
 backup_move() {
