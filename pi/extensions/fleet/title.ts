@@ -26,6 +26,7 @@
  */
 
 import { appendFileSync } from "node:fs";
+import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isSubagentSession } from "./registry.ts";
 import { fleetOf } from "./shared.ts";
@@ -43,10 +44,15 @@ export const TITLE_MAX_CHARS = 160;
 export const TITLE_MARKER = "pi-fleet session title";
 
 const SYSTEM_PROMPT = `You write the ${TITLE_MARKER} for a conversation between a user and a coding agent.
-Reply with the title only: 10 to 16 words (never more than 16) naming what the session is about (the task, not the agent's actions), sentence case, no quotes, no trailing punctuation.`;
+Reply with the title only: 10 to 16 words (never more than 16) naming what the session is about (the task, not the agent's actions), sentence case, no quotes, no trailing punctuation.
+If the session is about a pull request in the current repo, start with "PR:<number>" followed by the PR topic (e.g. PR:42 Fix distributed checkpoint restart on multi-GPU).
+If the session involves a PR in another repo, include that repo name (e.g. other-repo PR:42 Add async prefetching).
+If the session works on several PRs (in one or multiple repos), include the repos and PR numbers/topics concisely (e.g. PR:42, PR:51 Fix checkpoint restart and add async prefetch; or repo-a PR:42, repo-b PR:17 Sync API and update caller).`;
 
 const CHEAP = /haiku|flash|mini|nano|lite/i;
 const NOT_CHAT = /image|audio|tts|realtime|embed|transcribe|search|computer-use|robotics|live/i;
+/** Providers whose `modelRegistry.streamSimple` cannot be called outside an owning AgentSession. */
+const UNSUPPORTED_STREAM_PROVIDERS = new Set(["cursor"]);
 
 /** The subset of a pi-ai Model the picker reads. */
 export interface ModelLike {
@@ -66,7 +72,9 @@ export interface TitleModels<M extends ModelLike = ModelLike> {
 
 /**
  * Models to try, best first: the override (if found), else cheap models of `current`'s provider
- * (by input+output price, then id descending), then `current` itself. No duplicates.
+ * (by input+output price, then id descending), then `current` itself, then cheap models of any
+ * other available provider (needed when `current`'s provider cannot do bare `streamSimple`, e.g.
+ * `cursor`, or when `current` is unknown during backfill). No duplicates.
  */
 export function pickTitleModels<M extends ModelLike>(
 	models: Pick<TitleModels<M>, "getAvailable" | "find">,
@@ -82,27 +90,28 @@ export function pickTitleModels<M extends ModelLike>(
 		const slash = spec.indexOf("/");
 		if (slash > 0) add(models.find(spec.slice(0, slash), spec.slice(slash + 1)));
 	}
-	if (current) {
-		let available: readonly M[] = [];
-		try {
-			available = models.getAvailable();
-		} catch {
-			// no catalogue: the session model only
-		}
-		const price = (m: M) => (m.cost?.input ?? Infinity) + (m.cost?.output ?? 0);
+	let available: readonly M[] = [];
+	try {
+		available = models.getAvailable();
+	} catch {
+		// no catalogue: the session model only
+	}
+	const price = (m: M) => (m.cost?.input ?? Infinity) + (m.cost?.output ?? 0);
+	const byPrice = (a: M, b: M) => price(a) - price(b) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+	const isCheapChat = (m: M) =>
+		!UNSUPPORTED_STREAM_PROVIDERS.has(m.provider) &&
+		(m.type === undefined || m.type === "chat") &&
+		(!m.input || m.input.includes("text")) &&
+		CHEAP.test(m.id) &&
+		!NOT_CHAT.test(m.id);
+	if (current && !UNSUPPORTED_STREAM_PROVIDERS.has(current.provider)) {
 		available
-			.filter(
-				(m) =>
-					m.provider === current.provider &&
-					(m.type === undefined || m.type === "chat") &&
-					(!m.input || m.input.includes("text")) &&
-					CHEAP.test(m.id) &&
-					!NOT_CHAT.test(m.id),
-			)
-			.sort((a, b) => price(a) - price(b) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+			.filter((m) => m.provider === current.provider && isCheapChat(m))
+			.sort(byPrice)
 			.forEach(add);
 		add(current);
 	}
+	available.filter(isCheapChat).sort(byPrice).forEach(add);
 	return out;
 }
 
@@ -134,7 +143,7 @@ export function conversation(entries: readonly any[]): { role: "user" | "assista
  * The model's input: the first two user messages (≤1200 chars each) and the last six messages
  * (≤400 chars each, ≤1600 in total). Undefined when there is no user message.
  */
-export function titleInput(entries: readonly any[]): string | undefined {
+export function titleInput(entries: readonly any[], opts: { repo?: string } = {}): string | undefined {
 	const msgs = conversation(entries);
 	const firstUsers = msgs.map((m, i) => [m, i] as const).filter(([m]) => m.role === "user").slice(0, 2);
 	if (!firstUsers.length) return undefined;
@@ -151,8 +160,9 @@ export function titleInput(entries: readonly any[]): string | undefined {
 		budget -= line.length;
 		tail.unshift(line);
 	}
+	const repo = opts.repo?.trim() ? [`Repo: ${squash(opts.repo)}`] : [];
 	const skipped = tail.length && msgs.length > used.size + tail.length ? ["[…]"] : [];
-	return ["<conversation>", ...head, ...skipped, ...tail, "</conversation>"].join("\n\n");
+	return ["<conversation>", ...repo, ...head, ...skipped, ...tail, "</conversation>"].join("\n\n");
 }
 
 /** One clean line of ≤ TITLE_MAX_WORDS words / TITLE_MAX_CHARS chars, or undefined. */
@@ -325,7 +335,9 @@ export function register(pi: ExtensionAPI): void {
 		}
 		const turns = userTurns(entries);
 		if (!wantsTitle(state, turns)) return;
-		const input = titleInput(sm.getBranch() as any[]);
+		const cwd = ctx.cwd || (sm.getHeader() as any)?.cwd;
+		const repo = typeof cwd === "string" && cwd ? basename(cwd) : undefined;
+		const input = titleInput(sm.getBranch() as any[], { repo });
 		if (!input) return;
 		const candidates = pickTitleModels(ctx.modelRegistry as any, ctx.model as any, process.env.PI_FLEET_TITLE_MODEL);
 		if (!candidates.length) return;

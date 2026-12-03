@@ -160,6 +160,21 @@ test("backfill: model failures are reported, not written", async () => {
 	}
 });
 
+test("backfill: sessions whose last model is unknown (e.g. cursor) fall back to available cheap models", async () => {
+	const f = fixture();
+	try {
+		const cur = f.write("cursor", { entries: [userMsg("about cursor"), agentMsg("ok", "cursor", "gemini-4-neon@1m")] });
+		const fm = fakeModels();
+		const writes: [string, string][] = [];
+		const r = await backfill({}, { models: fm.models, write: (p, t) => writes.push([p, t]) }, f.env);
+		assert.deepEqual(r.failed, []);
+		assert.deepEqual(writes, [[cur.path, "Title for cursor"]]);
+		assert.equal(fm.calls[0]!.model, "faux/faux-mini");
+	} finally {
+		f.cleanup();
+	}
+});
+
 test("lastModel: last assistant message, else model_change", () => {
 	assert.deepEqual(lastModel([agentMsg("x", "anthropic", "claude-opus-5-5"), userMsg("y")]), { provider: "anthropic", id: "claude-opus-5-5" });
 	assert.deepEqual(lastModel([{ type: "model_change", provider: "openai", modelId: "gpt-5" }]), { provider: "openai", id: "gpt-5" });

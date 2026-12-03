@@ -50,7 +50,7 @@
  * crashed: Enter resumes into the pool, C-l reads the transcript in less (q or C-h back; Enter in
  * less resumes); outside: close the popup and jump the outer client there via @deck_jump; subagent:
  * Enter its main, C-l its transcript; header: fold; `+N closed`: unfold) · Space subagents / fold · a new
- * session in the row's repo · d kill (inline: y or Enter kill · s kill + scancel · n or Esc no) · i or / INSERT · ! @ # & / 0
+ * session in the row's repo · d kill (inline: y, d or Enter kill · s kill + scancel · n or Esc no) · i or / INSERT · ! @ # & / 0
  * status filters · ? help · Esc clears the query · C-c detach (as prefix d) · C-d kill every deck
  * session and the deck (inline confirm; NORMAL and INSERT). INSERT: letters are fuzzy terms
  * (space-separated, all must match), C-n/C-p ↑/↓ move, Enter opens, Esc back to NORMAL.
@@ -163,6 +163,8 @@ export const CLOSED_SHOWN = 3;
 
 export interface RowSource {
 	rows(): SessionRow[];
+	/** Re-read statuses and re-scan sessions from disk (`r` refresh). Optional for test fakes. */
+	reload?(): void;
 	threads(row: SessionRow): FoldedThread[] | undefined;
 	subagentFile(row: SessionRow, thread: FoldedThread): string | undefined;
 	repoOf(cwd: string): string;
@@ -181,6 +183,7 @@ export class DeckSource implements RowSource {
 	private mains = new Map<string, IndexEntry>();
 	private env: NodeJS.ProcessEnv;
 	private recent: number;
+	private forceDetail = false;
 
 	constructor(env: NodeJS.ProcessEnv = process.env, opts: { recent?: number } = {}) {
 		this.env = env;
@@ -234,7 +237,16 @@ export class DeckSource implements RowSource {
 		this.index.save();
 	}
 
+	/** Re-read every status file and re-scan the sessions dir (explicit `r` refresh). */
+	reload(): void {
+		this.readAllStatuses();
+		this.rescan();
+		this.forceDetail = true;
+	}
+
 	rows(): SessionRow[] {
+		const force = this.forceDetail;
+		this.forceDetail = false;
 		const rows: SessionRow[] = [];
 		const shown = new Set<string>();
 		for (const status of this.statuses.values()) {
@@ -243,11 +255,12 @@ export class DeckSource implements RowSource {
 			const entry = this.mains.get(status.sessionId) ?? (status.sessionFile ? this.index.get(status.sessionFile) : undefined);
 			shown.add(status.sessionId);
 			let counts = status.subagents ?? ZERO;
-			if (live === "crashed" && entry) {
-				const detail = this.index.detail(entry);
-				if (detail) counts = countSubagents(detail.threads, false);
+			let detail = entry?.detail;
+			if (entry && (live === "crashed" || (force && !status.name))) {
+				detail = this.index.detail(entry);
+				if (live === "crashed" && detail) counts = countSubagents(detail.threads, false);
 			}
-			const name = status.name || entry?.detail?.name || entry?.name;
+			const name = status.name || detail?.name || entry?.name;
 			rows.push({
 				id: status.sessionId,
 				file: status.sessionFile || entry?.path,
@@ -265,8 +278,9 @@ export class DeckSource implements RowSource {
 			});
 		}
 		const closed = [...this.mains.values()].filter((e) => !shown.has(e.id!)).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, this.recent);
+		const settle = force ? {} : { settleMs: STALE_MS };
 		for (const entry of closed) {
-			const detail = this.index.detail(entry, { settleMs: STALE_MS });
+			const detail = this.index.detail(entry, settle);
 			const name = detail?.name || entry.name;
 			const cwd = entry.cwd ?? "";
 			rows.push({
@@ -433,9 +447,9 @@ const HELP_LINES = [
 	"  a                 new session in the row's repo",
 	"  A                 new session in a directory (path prompt: Tab completes,",
 	"                    Enter opens, Esc cancels)",
-	"  r                 refresh: sort the list again (rows otherwise keep their",
-	"                    place as their state changes; new sessions go last)",
-	"  d                 kill: y/⏎ kill · s kill + scancel Slurm · n/Esc no",
+	"  r                 refresh: reload sessions and sort the list again (rows",
+	"                    otherwise keep their place; new sessions go last)",
+	"  d                 kill: y/⏎/d kill · s kill + scancel Slurm · n/Esc no",
 	"  i  /              search (INSERT)    Esc  clear the search",
 	"  ! @ # &   0       only working / waiting / idle / error;  all",
 	"  C-c (prefix d)    detach    C-j  the nvim below    C-l  the pi",
@@ -722,10 +736,15 @@ export class DeckView implements Component {
 		return q.split(/\s+/).every((t) => hay.includes(t) || subsequence(t, name) || subsequence(t, label));
 	}
 
-	/** `r`: sort everything again with the current rules (the selection stays on its row). */
+	/** `r`: reload statuses and sessions from disk and sort everything again (the selection stays on its row). */
 	resort(): void {
+		try {
+			this.opts.source.reload?.();
+		} catch (error) {
+			this.flash(`pi-fleet: ${(error as Error).message}`);
+		}
 		this.order = undefined;
-		this.rebuild();
+		this.refresh();
 	}
 
 	/** The groups of `rows` in the sort rules' order: live repo groups, outside, closed-only repos. */
@@ -1527,7 +1546,8 @@ export class DeckView implements Component {
 	private handleConfirm(data: string): void {
 		const c = this.confirm!;
 		const ch = printable(data);
-		if (ch === "y" || ch === "s" || matchesKey(data, "enter")) {
+		// d again confirms, so d d kills like y/Enter.
+		if (ch === "y" || ch === "d" || ch === "s" || matchesKey(data, "enter")) {
 			const scancel = ch === "s";
 			if (scancel && !this.confirmJobs(c).length) return;
 			this.confirm = undefined;
@@ -1742,7 +1762,7 @@ export class DeckView implements Component {
 		if (this.confirmAll) return fit(` ${style.bold(style.fg("warning", "y/⏎/C-d kill · n/Esc cancel"))}`, width);
 		if (this.confirm) {
 			const scancel = this.confirmJobs(this.confirm).length ? " · s kill+scancel" : "";
-			return fit(` ${style.bold(style.fg("warning", `y/⏎ kill${scancel} · n/Esc cancel`))}`, width);
+			return fit(` ${style.bold(style.fg("warning", `y/⏎/d kill${scancel} · n/Esc cancel`))}`, width);
 		}
 		if (this.message) return fit(` ${style.fg("warning", this.message.text)}`, width);
 		const chunks =

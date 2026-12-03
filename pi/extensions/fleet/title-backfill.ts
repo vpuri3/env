@@ -17,7 +17,7 @@
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { SessionIndex, branchOf, parseJsonl } from "./registry.ts";
 import { liveness, statusDir, type StatusFile } from "./status.ts";
 import {
@@ -122,7 +122,8 @@ export async function backfill<M extends ModelLike>(
 		if (userTurns(entries) < 1) continue;
 		if (opts.retitle ? !state.ours : entries.some((e) => e.type === "session_info") || state.titles) continue;
 		const branch = branchOf(entries);
-		const input = titleInput(branch);
+		const repo = entry.cwd ? basename(entry.cwd) : undefined;
+		const input = titleInput(branch, { repo });
 		if (!input) continue;
 		picked++;
 		const last = lastModel(branch);

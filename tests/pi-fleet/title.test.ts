@@ -59,25 +59,42 @@ const m = (provider: string, id: string, input?: number, extra: object = {}) => 
 	...extra,
 });
 
-test("pickTitleModels: override, then cheap models of the session's provider by price, then the session model", () => {
+test("pickTitleModels: override, then cheap models of the session's provider by price, then the session model, then other providers' cheap models (skipping cursor)", () => {
 	const current = m("anthropic", "claude-opus-5-5", 5);
 	const all = [
 		current,
 		m("anthropic", "claude-haiku-4-5", 1),
 		m("anthropic", "claude-haiku-5-5", 0.1),
 		m("openai", "gpt-5-nano", 0.05),
+		m("cursor", "gemini-3-flash", 0.01),
 		m("anthropic", "claude-flash-image", 0.01, { type: "image" }),
 	];
 	const models = { getAvailable: () => all, find: (p: string, id: string) => all.find((x) => x.provider === p && x.id === id) };
 	const ids = (list: any[]) => list.map((x) => `${x.provider}/${x.id}`);
-	assert.deepEqual(ids(pickTitleModels(models, current)), ["anthropic/claude-haiku-5-5", "anthropic/claude-haiku-4-5", "anthropic/claude-opus-5-5"]);
+	assert.deepEqual(ids(pickTitleModels(models, current)), [
+		"anthropic/claude-haiku-5-5",
+		"anthropic/claude-haiku-4-5",
+		"anthropic/claude-opus-5-5",
+		"openai/gpt-5-nano",
+	]);
 	assert.deepEqual(ids(pickTitleModels(models, current, "openai/gpt-5-nano"))[0], "openai/gpt-5-nano");
 	assert.deepEqual(ids(pickTitleModels(models, current, "nope/x")), ids(pickTitleModels(models, current)));
 	assert.deepEqual(ids(pickTitleModels({ getAvailable: () => { throw new Error("x"); }, find: () => undefined }, current)), ["anthropic/claude-opus-5-5"]);
-	assert.deepEqual(pickTitleModels(models, undefined), []);
+	// Cursor sessions (bare streamSimple unsupported) and unknown models (backfill) fall back to available cheap models.
+	assert.deepEqual(ids(pickTitleModels(models, m("cursor", "gemini-4-neon@1m"))), [
+		"openai/gpt-5-nano",
+		"anthropic/claude-haiku-5-5",
+		"anthropic/claude-haiku-4-5",
+	]);
+	assert.deepEqual(ids(pickTitleModels(models, undefined)), [
+		"openai/gpt-5-nano",
+		"anthropic/claude-haiku-5-5",
+		"anthropic/claude-haiku-4-5",
+	]);
+	assert.deepEqual(pickTitleModels({ getAvailable: () => [], find: () => undefined }, undefined), []);
 });
 
-test("titleInput: first user messages plus a short tail, truncated; none without a user message", () => {
+test("titleInput: first user messages plus a short tail, truncated; optional repo; none without a user message", () => {
 	assert.equal(titleInput([agent("hi")]), undefined);
 	assert.equal(titleInput([]), undefined);
 	const long = "x".repeat(5000);
@@ -90,6 +107,7 @@ test("titleInput: first user messages plus a short tail, truncated; none without
 	assert.ok(input.length < 4500, `input is ${input.length} chars`);
 	// A short session is not repeated.
 	assert.equal(titleInput([user("hello"), agent("hi")])!.match(/hello/g)!.length, 1);
+	assert.ok(titleInput([user("review PR 42")], { repo: "my-repo" })!.includes("Repo: my-repo"));
 });
 
 test("cleanTitle: one short line without quotes, prefixes or trailing punctuation", () => {

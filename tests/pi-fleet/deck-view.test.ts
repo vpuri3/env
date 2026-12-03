@@ -909,13 +909,13 @@ test("C-l on a subagent row reads its transcript (Enter in it: its main); deck a
 	assert.deepEqual([of("focus"), of("jump"), of("pager").length], [[["focus", IDS.ckpt]], [["jump", OUT]], 1]);
 });
 
-test("d: inline kill confirm (y or Enter kill, s kill + scancel, n or Esc cancel); never for remote or closed rows", { skip }, async () => {
+test("d: inline kill confirm (y, d or Enter kill, s kill + scancel, n or Esc cancel); never for remote or closed rows", { skip }, async () => {
 	const { view, clock, of } = makeView();
 	view.selectSession(IDS.ckpt);
 	press(view, "d");
 	let lines = screen(view);
 	assert.match(lines[15]!, /^ Kill ckpt restart\?$/);
-	assert.match(lines[19]!, /^ y\/⏎ kill · n\/Esc cancel$/);
+	assert.match(lines[19]!, /^ y\/⏎\/d kill · n\/Esc cancel$/);
 	press(view, "s"); // no Slurm jobs: s does nothing
 	assert.ok(view.confirming());
 	press(view, "n");
@@ -925,15 +925,19 @@ test("d: inline kill confirm (y or Enter kill, s kill + scancel, n or Esc cancel
 	press(view, "d", "y");
 	await clock.advance(10);
 	assert.deepEqual(of("kill"), [["kill", IDS.ckpt, false]]);
-	// Enter confirms like y (no scancel); Esc cancels without killing.
+	// Enter and d again confirm like y (no scancel); Esc cancels without killing.
 	press(view, "d", KEY.enter);
 	await clock.advance(10);
 	assert.equal(view.confirming(), undefined);
 	assert.deepEqual(of("kill"), [["kill", IDS.ckpt, false], ["kill", IDS.ckpt, false]]);
+	press(view, "d", "d");
+	await clock.advance(10);
+	assert.equal(view.confirming(), undefined);
+	assert.deepEqual(of("kill"), [["kill", IDS.ckpt, false], ["kill", IDS.ckpt, false], ["kill", IDS.ckpt, false]]);
 	press(view, "d", KEY.esc);
 	await clock.advance(10);
 	assert.equal(view.confirming(), undefined);
-	assert.equal(of("kill").length, 2);
+	assert.equal(of("kill").length, 3);
 	assert.equal(view.mode, "normal");
 	// sweep: a Slurm job; s kills and scancels.
 	view.selectSession(IDS.sweep);
@@ -941,16 +945,21 @@ test("d: inline kill confirm (y or Enter kill, s kill + scancel, n or Esc cancel
 	await clock.advance(10);
 	lines = screen(view, 120);
 	assert.match(lines[15]!, /Kill physicsnemo sweep\? agent working · 2 subagents working · Slurm 4242 running/);
-	assert.match(lines[19]!, /y\/⏎ kill · s kill\+scancel · n\/Esc cancel/);
+	assert.match(lines[19]!, /y\/⏎\/d kill · s kill\+scancel · n\/Esc cancel/);
 	press(view, "s");
 	await clock.advance(10);
-	assert.deepEqual(of("kill")[2], ["kill", IDS.sweep, true]);
-	// With Slurm jobs, Enter still kills only the session (jobs left running).
+	assert.deepEqual(of("kill")[3], ["kill", IDS.sweep, true]);
+	// With Slurm jobs, Enter and d still kill only the session (jobs left running).
 	press(view, "d");
 	await clock.advance(10);
 	press(view, KEY.enter);
 	await clock.advance(10);
-	assert.deepEqual(of("kill")[3], ["kill", IDS.sweep, false]);
+	assert.deepEqual(of("kill")[4], ["kill", IDS.sweep, false]);
+	press(view, "d");
+	await clock.advance(10);
+	press(view, "d");
+	await clock.advance(10);
+	assert.deepEqual(of("kill")[5], ["kill", IDS.sweep, false]);
 	view.selectSession(IDS.notes);
 	press(view, "d");
 	assert.equal(view.confirming(), undefined);
@@ -1159,5 +1168,42 @@ test("A: path prompt prefilled with the repo's parent; Tab completes; Enter open
 		const small = makeView({ height: h }).view;
 		press(small, "A");
 		assert.equal(small.render(60).length, h);
+	}
+});
+
+test("r: reloads updated session names from disk (live status files and recently-modified closed JSONLs)", { skip }, async () => {
+	const local = buildFixture();
+	try {
+		const source = new dv.DeckSource(local.env);
+		source.readAllStatuses();
+		source.rescan();
+		const clock = new Clock();
+		const { ops } = fakeOps();
+		const view = new dv.DeckView({ source, ops, deckSocket: "/tmp/deck.sock", style: plainStyle, timers: clock, now: () => local.now, height: () => 20, requestRender: () => {} });
+		view.setPanes([]);
+		view.refresh();
+		const closedRow = view.rows.find((r) => r.state === "closed" && r.file)!;
+		const oldClosedName = closedRow.name;
+		const liveRow = view.rows.find((r) => r.id === IDS.ckpt)!;
+		assert.equal(liveRow.name, "ckpt restart");
+
+		// Update the live status file's name and append a session_info to the closed JSONL (mtime = now, inside STALE_MS).
+		const stPath = join(local.statusDir, `${IDS.ckpt}.json`);
+		const st = JSON.parse(readFileSync(stPath, "utf8"));
+		st.name = "PR:42 Fix checkpoint restart";
+		writeFileSync(stPath, JSON.stringify(st));
+		const existing = readFileSync(closedRow.file!, "utf8");
+		const entry = JSON.stringify({ type: "session_info", id: "renamed1", parentId: null, timestamp: new Date().toISOString(), name: "PR:99 Backfilled closed title" });
+		writeFileSync(closedRow.file!, `${existing}${entry}\n`);
+
+		// Pressing r reloads statuses and rescans closed sessions (bypassing STALE_MS settle delay).
+		press(view, "r");
+		await clock.advance(50);
+		assert.equal(view.rows.find((r) => r.id === IDS.ckpt)?.name, "PR:42 Fix checkpoint restart");
+		assert.equal(view.rows.find((r) => r.id === closedRow.id)?.name, "PR:99 Backfilled closed title");
+		assert.notEqual(oldClosedName, "PR:99 Backfilled closed title");
+		view.dispose();
+	} finally {
+		local.cleanup();
 	}
 });
