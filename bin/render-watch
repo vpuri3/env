@@ -129,19 +129,27 @@ flush_group() {
 # Reads protocol lines from stdin until EOF or STALE seconds of silence.
 # Sets GOT_HELLO=1 once the follower has greeted us.
 handle_stream() {
-    local host="$1" line status timeout rest id path
+    local host="$1" line status timeout rest id path timed_out
     while :; do
         if [ "${#GROUP_PATHS[@]}" -gt 0 ]; then timeout="$IDLE"; else timeout="$STALE"; fi
         if IFS= read -r -t "$timeout" line; then
             :
         else
             status=$?
-            if [ "$status" -gt 128 ] && [ "${#GROUP_PATHS[@]}" -gt 0 ]; then
+            # bash 4+ returns >128 on a timeout; bash 3.2 returns 1, as on EOF.
+            # A timeout leaves ssh running, EOF means it closed (or is exiting).
+            timed_out=0
+            if [ "$status" -gt 128 ]; then
+                timed_out=1
+            elif [ -n "$SSH_PID" ] && kill -0 "$SSH_PID" 2>/dev/null; then
+                timed_out=1
+            fi
+            if [ "$timed_out" = 1 ] && [ "${#GROUP_PATHS[@]}" -gt 0 ]; then
                 flush_group "$host"
                 continue
             fi
             flush_group "$host"
-            if [ "$status" -gt 128 ]; then
+            if [ "$timed_out" = 1 ]; then
                 log "no data for ${STALE}s; reconnecting"
             fi
             return 0

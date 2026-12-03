@@ -19,7 +19,7 @@ W=$(mktemp -d "${TMPDIR:-/tmp}/render-watch-test.XXXXXX")
 PIDS=()
 cleanup() {
     local p
-    for p in "${PIDS[@]}"; do
+    for p in ${PIDS[@]+"${PIDS[@]}"}; do
         kill "$p" 2>/dev/null || true
     done
     wait 2>/dev/null || true
@@ -183,9 +183,10 @@ fi
 EOF
 chmod +x "$FAKE_FOLLOW_DIR/host-alpha"
 
-# Cluster beta: emits hello and one open, then sleeps.
-cat > "$FAKE_FOLLOW_DIR/host-beta" << 'EOF'
+# Cluster beta: emits hello and one open, then sleeps (must stay connected).
+cat > "$FAKE_FOLLOW_DIR/host-beta" << EOF
 #!/bin/bash
+echo run >> "$W/beta.runs"
 printf 'hello\tbeta-node\n'
 printf 'open\tbeta1\t/data/plots/x.png\n'
 sleep 30
@@ -231,6 +232,11 @@ check_wait "second cluster open handled" \
     grep -Fxq -- "$exp_beta" "$FAKE_OPEN_LOG"
 check "second cluster file in its own cache subdir" \
     [ "$(cat "$RENDER_CACHE/beta/data/plots/x.png" 2>/dev/null)" = "cluster2-img" ]
+# The group flushes on a read timeout; that must not drop the connection
+# (bash 3.2's read -t returns 1 on a timeout, like EOF). Backoff is 1 s.
+sleep 3
+check "connection stays up after an open group" \
+    [ "$(wc -l < "$W/beta.runs" | tr -d ' ')" = 1 ]
 
 # Malformed / traversal lines ignored
 check "traversal path not opened" \
