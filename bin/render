@@ -138,7 +138,7 @@ cmd_follow() {
     while :; do
         now=$(date +%s)
         if [ "$now" -ge "$nextping" ]; then
-            : >"$hb"
+            touch "$hb"  # `: >` leaves an empty file's mtime alone on some NFS
             printf 'ping\n' || exit 0
             nextping=$((now + 5))
         fi
