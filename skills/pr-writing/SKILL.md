@@ -27,3 +27,9 @@ description: Style guide for technical writing and PRs. Use when authoring or ed
   with brief inline comments (1-3 sentences each, `side: RIGHT` on diff lines) walking reviewers through the **non-test** changes: what each block does, why it lives there, how files connect.
 - Never annotate files under `test/` or `tests/` unless explicitly asked.
 - Respect repo-specific posting gates: if a repo's PR skill requires user OK before posting, draft locally first.
+
+## Multi-GPU and distributed PRs
+- If a PR touches distributed code or explicitly discusses/claims multi-GPU behavior or speedups, **run the relevant multi-GPU tests (`torchrun` / distributed suite) on the final commit** before pushing, opening, or finalizing the PR.
+- Never assume green CI means multi-GPU ran: many repos skip multi-GPU CI jobs by default unless specifically triggered. Check whether the multi-GPU jobs actually executed (not `skipped`).
+- Re-run multi-GPU tests after **any** code edit on a shared path (even a small lint/import cleanup); never carry over stale results from an earlier commit.
+- In the PR's **Tests** section, report only tests verified on the current head SHA (including rank count and flags).

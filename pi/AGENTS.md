@@ -178,7 +178,11 @@ For usage and lookups on shared filesystems use `fast-du PATH... [--depth N --to
 
 For PR descriptions, technical notes and any technical prose, follow
 `~/.agents/skills/pr-writing/SKILL.md`: peer-engineer voice, straight into the mechanism,
-no filler, no repeated numbers, tables for benchmarks. It also defines the default PR diff
-annotation pass: when opening or finalizing a PR, post one `COMMENT` review with brief inline
-comments on the non-test changes (never on tests unless asked), subject to any repo-specific
-rule that requires user OK before posting.
+no filler, no repeated numbers, tables for benchmarks. It also defines:
+- **Default PR diff annotations:** when opening or finalizing a PR, post one `COMMENT` review
+  with brief inline comments on the non-test changes (never on tests unless asked), subject to
+  any repo-specific rule that requires user OK before posting.
+- **Multi-GPU PR gate:** whenever a PR touches distributed code or explicitly discusses
+  multi-GPU behavior or speedups, run the relevant multi-GPU tests on the final commit before
+  pushing or finalizing (do not assume CI ran them if multi-GPU CI jobs were skipped, and do
+  not reuse stale test results after any code edit).
