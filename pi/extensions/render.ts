@@ -14,6 +14,16 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const FLAGS = ["--watch", "--unwatch", "--unwatch-all", "--status", "--list-watches"];
 
+export const RENDER_EXTS = new Set(["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "heic", "svg", "pdf", "eps"]);
+
+/** True when `path` has an image/PDF extension supported by bin/render. */
+export function isRenderable(path: string): boolean {
+	const dot = path.lastIndexOf(".");
+	const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+	if (dot <= slash + 1) return false;
+	return RENDER_EXTS.has(path.slice(dot + 1).toLowerCase());
+}
+
 export function renderBin(env: NodeJS.ProcessEnv = process.env): string {
 	if (env.RENDER_BIN) return env.RENDER_BIN;
 	try {

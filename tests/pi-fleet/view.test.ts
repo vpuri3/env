@@ -529,3 +529,46 @@ test("FuzzyPicker: typing filters, arrows move, enter picks, esc cancels", { ski
 	q.handleInput("\x1b");
 	assert.equal(picked, undefined);
 });
+
+test("viewFile routes images and PDFs through render instead of nvim", { skip: skipPkg }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "pfv-render-"));
+	const prevBin = process.env.RENDER_BIN;
+	try {
+		const fake = join(root, "fake-render");
+		writeFileSync(fake, '#!/bin/sh\nif [ "$1" = "' + join(root, "bad.png") + '" ]; then echo boom >&2; exit 2; fi\necho "rendered:$1"\n');
+		chmodSync(fake, 0o755);
+		process.env.RENDER_BIN = fake;
+
+		writeFileSync(join(root, "plot.png"), "x");
+		writeFileSync(join(root, "paper.PDF"), "x");
+		writeFileSync(join(root, "bad.png"), "x");
+
+		const { pi } = fakePi();
+		const notes: [string, string][] = [];
+		const ctx = { ...fakeCtx(root), ui: { notify: (m: string, l: string) => notes.push([m, l]) } };
+
+		assert.equal(await view.viewFile(pi, ctx, "plot.png", { tab: true }), true);
+		assert.deepEqual(notes[0], [`rendered:${join(root, "plot.png")}`, "info"]);
+		assert.ok(filesOf(pi).touched.list().includes(join(root, "plot.png")));
+
+		assert.equal(await view.viewFile(pi, ctx, "paper.PDF"), true);
+		assert.deepEqual(notes[1], [`rendered:${join(root, "paper.PDF")}`, "info"]);
+
+		assert.equal(await view.viewFile(pi, ctx, "bad.png"), true);
+		assert.deepEqual(notes[2], ["boom", "error"]);
+	} finally {
+		if (prevBin === undefined) delete process.env.RENDER_BIN;
+		else process.env.RENDER_BIN = prevBin;
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("touchedFromEntries includes render tool paths", () => {
+	const entries = [
+		call("r1", "render", { paths: ["plots/loss.png", "paper.pdf"] }),
+		result("r1"),
+		call("r2", "render", { paths: ["plots/failed.png"] }),
+		result("r2", true),
+	];
+	assert.deepEqual(touchedFromEntries(entries, "/w"), ["/w/plots/loss.png", "/w/paper.pdf"]);
+});

@@ -256,9 +256,20 @@ export class TouchedFiles {
 	}
 }
 
-export const TOUCH_TOOLS = new Set(["read", "edit", "write"]);
+export const TOUCH_TOOLS = new Set(["read", "edit", "write", "render"]);
 
-/** Paths of successful read/edit/write calls on a session branch, oldest first. */
+function touchPaths(input: unknown, cwd: string): string[] {
+	const inp = input as { path?: unknown; paths?: unknown } | undefined;
+	const raw = Array.isArray(inp?.paths) ? inp.paths : [inp?.path];
+	const out: string[] = [];
+	for (const r of raw) {
+		const p = toolPath(r, cwd);
+		if (p) out.push(p);
+	}
+	return out;
+}
+
+/** Paths of successful read/edit/write/render calls on a session branch, oldest first. */
 export function touchedFromEntries(entries: readonly any[], cwd: string): string[] {
 	const calls: { id: string; path: string }[] = [];
 	const failed = new Set<string>();
@@ -269,8 +280,7 @@ export function touchedFromEntries(entries: readonly any[], cwd: string): string
 		if (m?.role === "assistant" && Array.isArray(m.content)) {
 			for (const b of m.content) {
 				if (b?.type !== "toolCall" || !TOUCH_TOOLS.has(b.name)) continue;
-				const p = toolPath(b.arguments?.path, cwd);
-				if (p) calls.push({ id: b.id, path: p });
+				for (const p of touchPaths(b.arguments, cwd)) calls.push({ id: b.id, path: p });
 			}
 		} else if (m?.role === "toolResult") {
 			done.add(m.toolCallId);
@@ -576,8 +586,7 @@ export function register(pi: ExtensionAPI): void {
 
 	pi.on("tool_result", async (event, ctx) => {
 		if (!shared.main || event.isError || !TOUCH_TOOLS.has(event.toolName)) return;
-		const p = toolPath((event.input as { path?: unknown } | undefined)?.path, ctx.cwd);
-		if (p) state.touched.touch(p);
+		for (const p of touchPaths(event.input, ctx.cwd)) state.touched.touch(p);
 	});
 
 	pi.on("agent_settled", async () => {

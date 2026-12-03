@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import ext, { buildArgs, completePath, splitArgs } from "../../pi/extensions/render.ts";
+import ext, { buildArgs, completePath, isRenderable, splitArgs } from "../../pi/extensions/render.ts";
 
 const t = mkdtempSync(join(tmpdir(), "rx-"));
 const fake = join(t, "fake");
@@ -51,4 +51,13 @@ test("completions", () => {
 	assert.deepEqual(completePath("--watch fi", t)?.map((x) => x.value), ["--watch figs/"]);
 	assert.deepEqual(completePath("figs/", t)?.map((x) => x.value), ["figs/a.png"]);
 	assert.equal(completePath("zzz", t), null);
+});
+
+test("isRenderable matches image and pdf extensions case-insensitively", () => {
+	assert.equal(isRenderable("/a/b/plot.png"), true);
+	assert.equal(isRenderable("/a/b/paper.PDF"), true);
+	assert.equal(isRenderable("fig.jpeg"), true);
+	assert.equal(isRenderable("/a/b/main.ts"), false);
+	assert.equal(isRenderable("/a/b/.png"), false);
+	assert.equal(isRenderable("/a/b/png"), false);
 });

@@ -140,7 +140,7 @@ sessions that need you (`π 1? 2◐`).
 | `/sessions` | in the deck: back to the list; elsewhere the deck popup |
 | `/reload` | pi's reload; also refreshes a running pi deck: re-reads `pi/deck.tmux.conf` and restarts the deck's list with the current code (sessions stay). By hand: `pi-fleet deck-reload` |
 | `/autonomous [off]` | is this session autonomous (set by `/run-autonomously`)? `off` ends it |
-| `/view FILE[:LINE]` | open a file in the session's nvim at LINE, then focus it (in the deck: the nvim below the list); completes files this session touched first, then the repo |
+| `/view FILE[:LINE]` | open a file in the session's nvim at LINE, then focus it (in the deck: the nvim below the list); images and PDFs open via `render` instead; completes files this session touched first, then the repo |
 | `/view tool:N` | the Nth most recent tool call's full output, read-only in nvim (`tool:` completes) |
 | `/view` | picker: touched files, then the last 10 tool calls |
 | `/btw QUESTION` | a side conversation (pi-btw) that runs even while the agent works |

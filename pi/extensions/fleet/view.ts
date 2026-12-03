@@ -33,6 +33,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { fmtLiteral, inTmux, pairPane } from "./cli.ts";
 import { focusNvim, inDeck } from "./deck-client.ts";
+import { isRenderable, runRender } from "../render.ts";
 import { deckPair } from "./deck.ts";
 import {
 	absPath,
@@ -290,6 +291,11 @@ export async function viewFile(pi: ExtensionAPI, ctx: ExtensionContext, target: 
 		line = undefined;
 	}
 	filesOf(pi).touched.touch(abs);
+	if (isRenderable(abs)) {
+		const r = await runRender([abs], ctx.cwd);
+		ctx.ui.notify(r.text || (r.code ? `render failed (exit ${r.code})` : "render: ok"), r.code ? "error" : "info");
+		return true;
+	}
 	try {
 		if (await openInPaired(pi, ctx, { kind: "file", path: abs, line, tab: opts.tab })) return true;
 		const notice = await openExternal(ctx, abs, line, displayPath(abs, ctx.cwd));
