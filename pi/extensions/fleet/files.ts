@@ -7,6 +7,8 @@
  *      (USER_EDIT_EVENT), most recent first;
  *   2. the repo: `git ls-files --cached` (tracked files first) then, with what is left of the
  *      cap and a short timeout, `git ls-files --others --exclude-standard`, in the session cwd;
+ *      then the same for branch worktrees under `<cwd>/worktrees/` (branchWorktrees: not `lane/*`),
+ *      which .git/info/exclude hides from the listings above, as `worktrees/<name>/<path>`;
  *      outside a git repo `fd -t f`, then `rg --files`; capped at 50k paths. Cached per cwd for 30 s,
  *      marked stale on agent_settled, and refreshed in the background (stale results are served
  *      meanwhile), so a lookup never waits for the listing longer than its caller allows.
@@ -329,9 +331,34 @@ function run0(cmd: string, args: string[], cwd: string, cap: number, timeoutMs: 
 }
 
 /**
+ * Long-lived worktrees of the repo at `cwd` that live under `cwd/worktrees/`, as paths relative to
+ * `cwd` (`worktrees/flare3`). agent-lane keeps `/worktrees/` in .git/info/exclude, so git, rg and
+ * fd skip them; feature-branch checkouts there are where the work happens, so the file list and
+ * grep add them explicitly. Temporary agent lanes (branch `lane/*`) are left out: each is a full
+ * copy of the repo. Never throws.
+ */
+export async function branchWorktrees(cwd: string, timeoutMs = 3_000): Promise<string[]> {
+	const { paths, status } = await run0("git", ["worktree", "list", "--porcelain", "-z"], cwd, 10_000, timeoutMs);
+	if (status !== "ok") return [];
+	const root = resolve(cwd, "worktrees") + sep;
+	const out: string[] = [];
+	let dir: string | undefined;
+	// -z: one field per NUL ("worktree <path>", "HEAD <sha>", "branch <ref>" | "detached"); run0 drops the empty separators.
+	for (const field of paths) {
+		if (field.startsWith("worktree ")) dir = field.slice(9);
+		else if (dir && (field.startsWith("branch ") || field === "detached")) {
+			if (dir.startsWith(root) && !field.startsWith("branch refs/heads/lane/")) out.push(relative(cwd, dir));
+			dir = undefined;
+		}
+	}
+	return out;
+}
+
+/**
  * Files under `cwd`, relative to it. In a git repo: tracked files first, then untracked
  * (not ignored) ones with the rest of the cap and `untrackedTimeoutMs` (on timeout the tracked
- * list stands). Outside one: fd/fdfind, else rg --files. Never throws.
+ * list stands), then the files of the branch worktrees under `cwd/worktrees/` the same way.
+ * Outside one: fd/fdfind, else rg --files. Never throws.
  */
 export async function listRepoFiles(
 	cwd: string,
@@ -346,6 +373,13 @@ export async function listRepoFiles(
 		if (tracked.status === "ok" && paths.length < cap) {
 			const others = await run0("git", ["ls-files", "-z", "--others", "--exclude-standard"], cwd, cap - paths.length, untrackedTimeoutMs);
 			paths.push(...others.paths);
+		}
+		for (const wt of tracked.status === "ok" ? await branchWorktrees(cwd) : []) {
+			for (const [args, t] of [[["--cached"], timeoutMs], [["--others", "--exclude-standard"], untrackedTimeoutMs]] as const) {
+				if (paths.length >= cap) break;
+				const r = await run0("git", ["ls-files", "-z", ...args], resolve(cwd, wt), cap - paths.length, t);
+				for (const p of new Set(r.paths)) paths.push(`${wt}/${p}`);
+			}
 		}
 		return paths;
 	}
@@ -447,14 +481,17 @@ export interface GrepHit {
 
 /**
  * `rg --vimgrep --smart-case PATTERN` (a regex) in `cwd`, at most `limit` hits. `--null` ends
- * each path with NUL, so a file named `a 12:30:45.txt` parses correctly.
+ * each path with NUL, so a file named `a 12:30:45.txt` parses correctly. The branch worktrees
+ * under `cwd/worktrees/` (ignored via .git/info/exclude) are searched too, as explicit paths.
  */
-export function grep(cwd: string, pattern: string, limit = 500, timeoutMs = 10_000): Promise<GrepHit[]> {
+export async function grep(cwd: string, pattern: string, limit = 500, timeoutMs = 10_000): Promise<GrepHit[]> {
+	const extra = await branchWorktrees(cwd);
+	const dirs = extra.length ? [".", ...extra] : [];
 	return new Promise((resolvePromise) => {
 		const hits: GrepHit[] = [];
 		let child;
 		try {
-			child = spawn("rg", ["--vimgrep", "--null", "--no-heading", "--color", "never", "--smart-case", "--max-columns", "300", "-e", pattern], {
+			child = spawn("rg", ["--vimgrep", "--null", "--no-heading", "--color", "never", "--smart-case", "--max-columns", "300", "-e", pattern, ...dirs], {
 				cwd,
 				stdio: ["ignore", "pipe", "ignore"],
 			});
@@ -474,7 +511,8 @@ export function grep(cwd: string, pattern: string, limit = 500, timeoutMs = 10_0
 				if (nul <= 0) continue;
 				const m = /^(\d+):(\d+):(.*)$/s.exec(l.slice(nul + 1));
 				if (!m) continue;
-				hits.push({ path: l.slice(0, nul), line: Number(m[1]), col: Number(m[2]), text: m[3] });
+				const path = l.slice(0, nul);
+				hits.push({ path: path.startsWith("./") ? path.slice(2) : path, line: Number(m[1]), col: Number(m[2]), text: m[3] });
 				if (hits.length >= limit) {
 					child.kill("SIGTERM");
 					break;

@@ -100,6 +100,38 @@ else
 
     local builtin = require('telescope.builtin')
 
+    -- Long-lived worktrees under <cwd>/worktrees/ (branch not lane/*), relative to cwd. agent-lane keeps
+    -- /worktrees/ in .git/info/exclude, so git_files and rg skip them; the pickers add them explicitly.
+    local function branch_worktrees()
+        local cwd = vim.fn.getcwd()
+        local lines = vim.fn.systemlist({ "git", "-C", cwd, "worktree", "list", "--porcelain" })
+        if vim.v.shell_error ~= 0 then return {} end
+        local root, out, dir = cwd .. "/worktrees/", {}, nil
+        for _, l in ipairs(lines) do
+            if l:sub(1, 9) == "worktree " then
+                dir = l:sub(10)
+            elseif dir and (l:sub(1, 7) == "branch " or l == "detached") then
+                if dir:sub(1, #root) == root and l:sub(1, 23) ~= "branch refs/heads/lane/" then
+                    table.insert(out, dir:sub(#cwd + 2))
+                end
+                dir = nil
+            end
+        end
+        return out
+    end
+
+    -- Files of the repo at cwd plus those of its branch worktrees (as worktrees/<name>/<path>).
+    local function repo_files_command(worktrees)
+        local ls = "git ls-files --cached --others --exclude-standard"
+        local cmd = ls
+        for _, wt in ipairs(worktrees) do
+            local q = vim.fn.shellescape(wt)
+            cmd = cmd .. "; git -C " .. q .. " ls-files --cached --others --exclude-standard | sed " ..
+                vim.fn.shellescape("s|^|" .. wt .. "/|")
+        end
+        return { "sh", "-c", cmd }
+    end
+
     vim.keymap.set('n', '<leader>ff', function()
         local opts = {
             show_untracked = true,
@@ -119,6 +151,11 @@ else
             },
         }
 
+        local worktrees = branch_worktrees()
+        if #worktrees > 0 then
+            builtin.find_files(vim.tbl_extend("force", opts, { find_command = repo_files_command(worktrees) }))
+            return
+        end
         local ok = pcall(builtin.git_files, opts)
         if not ok then
             builtin.find_files(vim.tbl_extend("force", opts, { hidden = true }))
@@ -130,6 +167,8 @@ else
 
     --vim.keymap.set('n', '<leader>fs', builtin.live_grep, {})
     vim.keymap.set('n', '<leader>fs', function()
-        builtin.grep_string({search = vim.fn.input("Grep > ")});
+        local worktrees = branch_worktrees()
+        local dirs = #worktrees > 0 and vim.list_extend({ "." }, worktrees) or nil
+        builtin.grep_string({ search = vim.fn.input("Grep > "), search_dirs = dirs });
     end)
 end

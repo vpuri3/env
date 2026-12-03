@@ -12,6 +12,7 @@ import {
 	displayPath,
 	displayText,
 	filesOf,
+	branchWorktrees,
 	grep,
 	listRepoFiles,
 	parseTarget,
@@ -366,6 +367,32 @@ test("grep: paths containing `:LINE:COL:`-like text parse via --null", { skip: !
 		writeFileSync(join(root, "log 12:30:45.txt"), "one\nneedle: 7:8 here\n");
 		const hits = await grep(root, "needle");
 		assert.deepEqual(hits, [{ path: "log 12:30:45.txt", line: 2, col: 1, text: "needle: 7:8 here" }]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("listRepoFiles + grep: branch worktrees under worktrees/ are included, agent lanes are not", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pfw-"));
+	try {
+		const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+		const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, stdio: "ignore", env });
+		writeFileSync(join(root, "main.py"), "");
+		git(root, "init", "-q");
+		git(root, "add", "main.py");
+		git(root, "commit", "-qm", "c");
+		writeFileSync(join(root, ".git/info/exclude"), "/worktrees/\n"); // as agent-lane does
+		git(root, "worktree", "add", "-q", "worktrees/feat", "-b", "feat");
+		git(root, "worktree", "add", "-q", "worktrees/tmp", "-b", "lane/tmp");
+		writeFileSync(join(root, "worktrees/feat/only_feat.py"), "needle_in_feat\n");
+		writeFileSync(join(root, "worktrees/tmp/only_lane.py"), "needle_in_lane\n");
+		assert.deepEqual(await branchWorktrees(root), ["worktrees/feat"]);
+		assert.deepEqual((await listRepoFiles(root)).sort(), ["main.py", "worktrees/feat/main.py", "worktrees/feat/only_feat.py"]);
+		// From inside the worktree: its own files only.
+		assert.deepEqual((await listRepoFiles(join(root, "worktrees/feat"))).sort(), ["main.py", "only_feat.py"]);
+		if (hasRg()) {
+			assert.deepEqual((await grep(root, "needle_in")).map((h) => h.path), ["worktrees/feat/only_feat.py"]);
+		}
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
