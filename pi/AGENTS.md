@@ -14,12 +14,12 @@ agent hops, run independent work in parallel, and keep the main thread free.
 | --- | --- | --- |
 | main (you) | Opus | Talk to the user, split work into lanes, write the decisions into tasks, merge lanes. Not long implementation. |
 | `architect` | Opus, medium | Design questions and multi-lane plans: lanes, owned files, interfaces, acceptance checks. |
-| `coder` / `coder-low` | Opus, medium / low | A part that needs real judgment (design details left open). Not the default for debugging: see "Debugging" below. `coder-low` for the A/B. |
+| `coder` / `coder-low` | Opus, medium / Fable 5.2, low | A part that needs real judgment (design details left open). Not the default for debugging: see "Debugging" below. `coder-low` for the A/B. |
 | `coder-fast` | Sonnet, low | Worker for one well-briefed part of a fanned-out task (owned files, decisions made, narrow check). The default writer. |
 | `reviewer` | Opus, medium | Fresh-context review of a finished lane. Never edits. |
 | `scout` | Sonnet, low | Lookups, running slow test suites and reporting only the failures, log and session triage. Never edits. |
 | `tasker` | Opus, low | Small bounded jobs that edit files (one-site fixes, mechanical edits). |
-| `slurm-operator` | Opus, low | Cluster jobs, queues, installs, babysitting runs. Reports failures it can't explain instead of debugging them. |
+| `slurm-operator` | Fable 5.2, low | Cluster jobs, queues, installs, babysitting runs. Reports failures it can't explain instead of debugging them. |
 
 Choosing among these types is fine. Don't change a type's model or thinking level, per
 spawn or in config, without asking the user.
@@ -56,6 +56,16 @@ user waits 20+ minutes. Follow the `/fanout` recipe (`~/env/pi/prompts/fanout.md
    (`coder` only for a part that needs real judgment).
 4. Merge each part as it finishes, run the full checks once, send failures back to
    the worker that owns the file.
+
+### 15-minute coding-subagent timeout (standing rule)
+
+- Always arm every coding subagent with a reporting timer (`timeoutMs`, at most 300000;
+  re-arm with `agent_steer` and no message).
+- If a coding subagent has run more than 15 minutes, stop it (`agent_stop`). Then spawn a
+  separate `reviewer`-style subagent to review its partial work (working tree and logs)
+  against the task it was given, and break the remaining work into smaller parallel
+  subproblems (disjoint files, own worktree or GPU each) with the fan-out approach above.
+  Do not wait it out or steer it into a longer run.
 
 **Debugging** (a failure or flake with no known cause) is the part that otherwise runs
 for 20+ minutes on one Opus coder. Fan out the search instead:

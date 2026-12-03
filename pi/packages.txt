@@ -3,3 +3,4 @@
 npm:pi-subagent-manager@1.7.1
 npm:@juicesharp/rpiv-ask-user-question@2.15.0
 npm:pi-btw@0.8.1
+npm:pi-cursor-sdk@0.5.48

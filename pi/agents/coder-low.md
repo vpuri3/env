@@ -6,7 +6,7 @@ icon: ""
 description: Same as coder but with low thinking, for well-specified implementation and fix-up work whose design decisions are already written into the task. Part of a low-vs-medium thinking A/B; see ~/.pi/agent/AGENTS.md.
 thinkingLevel: low
 models:
-  - anthropic/claude-opus-5-5
+  - anthropic/claude-fable-5-2
 color: mdCode
 modelSuggestions:
   - sonnet-5.5
