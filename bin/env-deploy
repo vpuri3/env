@@ -1,7 +1,8 @@
 #!/bin/bash
 # Sets up ~/env on a cluster from this machine.
 #
-#   env-deploy CLUSTER           install your ssh key, then clone/update ~/env
+#   env-deploy CLUSTER [--defaults] [--only STEPS]
+#                                install your ssh key, then clone/update ~/env
 #                                there and run bootstrap.sh with the values below;
 #                                forwards this machine's `gh auth token` (if any),
 #                                ~/.pi/agent/models.json, any files listed in
@@ -33,16 +34,33 @@
 set -eo pipefail
 
 die() { printf 'env-deploy: %s\n' "$*" >&2; exit 1; }
-usage() { printf 'usage: env-deploy CLUSTER [--probe]\n' >&2; exit 2; }
+usage() { printf 'usage: env-deploy CLUSTER [--probe | [--defaults] [--only STEPS]]\n' >&2; exit 2; }
 
 [ $# -ge 1 ] || usage
-cluster="$1"
+cluster="$1"; shift
 mode=deploy
-case "${2:-}" in
-    "") ;;
-    --probe) mode=probe ;;
-    *) usage ;;
-esac
+bootstrap_defaults=0
+bootstrap_only=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --probe)
+            [ "$bootstrap_defaults" -eq 0 ] && [ -z "$bootstrap_only" ] || usage
+            mode=probe
+            shift
+            ;;
+        --defaults)
+            [ "$mode" = deploy ] || usage
+            bootstrap_defaults=1
+            shift
+            ;;
+        --only)
+            [ "$mode" = deploy ] && [ $# -ge 2 ] || usage
+            bootstrap_only="$2"
+            shift 2
+            ;;
+        *) usage ;;
+    esac
+done
 
 config="$HOME/.config/env/clusters/$cluster.sh"
 [ -f "$config" ] || die "no $config"
@@ -194,7 +212,7 @@ cd "$HOME/env"
 git fetch -q origin
 git checkout -q "$ENV_BRANCH"
 git merge -q --ff-only "origin/$ENV_BRANCH"
-exec bash "$HOME/env/bootstrap.sh"'
+exec bash "$HOME/env/bootstrap.sh" "$@"'
 
 PI_DEFAULT_PROVIDER="" PI_DEFAULT_MODEL=""
 if [ -f "$HOME/.pi/agent/settings.json" ] && command -v python3 >/dev/null 2>&1; then
@@ -284,6 +302,18 @@ if [ -f "$HOME/.config/env/forward_files" ]; then
     done < "$HOME/.config/env/forward_files"
 fi
 
+bootstrap_args=""
+if [ "$bootstrap_defaults" -eq 1 ]; then
+    bootstrap_args="$bootstrap_args --defaults"
+fi
+if [ -n "$bootstrap_only" ]; then
+    bootstrap_args="$bootstrap_args --only $(q "$bootstrap_only")"
+fi
+
 printf '== bootstrapping ~/env (branch %s) on %s\n' "$branch" "$SSH_HOST"
+ssh_tty=()
+if [ "$bootstrap_defaults" -eq 0 ]; then
+    ssh_tty=(-t)
+fi
 # shellcheck disable=SC2029
-ssh -t "${cm[@]}" "$SSH_HOST" "$remote_env bash -c $(q "$remote_script")"
+ssh "${ssh_tty[@]}" "${cm[@]}" "$SSH_HOST" "$remote_env bash -c $(q "$remote_script") _$bootstrap_args"
