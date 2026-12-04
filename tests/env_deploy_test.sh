@@ -137,7 +137,7 @@ check "ENV_PI_DEFAULT_MODEL passed" grep -Fq 'ENV_PI_DEFAULT_MODEL=example/model
 : > "$bootstrap_env_log"
 HOME="$local_home" PATH="$stub_bin:$PATH" "$repo/bin/env-deploy" mycluster --defaults --only pi,skills >/dev/null 2>&1
 check "--defaults omits -t on ssh" bash -c "! grep -qE '(^| )-t( |$)' '$ssh_log'"
-check "--defaults --only forwarded" grep -Fq -- '_ --defaults --only pi,skills' "$bootstrap_env_log"
+check "--defaults --only forwarded" grep -Fq -- '_ --defaults --only pi\,skills' "$bootstrap_env_log"
 
 printf 'env_deploy_test: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
