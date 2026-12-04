@@ -18,7 +18,7 @@ Usage: sjob pool <command> DIR [args]
 
   init [DIR] [--scope session|repo|cluster] [--name NAME] [--repo REPO] [--max-nodes 4] [--slots 1]
        [--slot-bind none|gpu] [--gpus-per-slot 1] [--alloc-args '...'] [--race 'part[+qos]:walltime ...']
-       [--plugin FILE] [--min-left 45] [--idle-release-min 5]
+       [--plugin FILE] [--min-left 10] [--idle-release-min 2]
        [--notify-done REGEX]
                           create DIR (or, if it exists, update only the given pool.env keys).
                           Scope (default session): one pool per agent session (POOL_OWNER = session
@@ -99,7 +99,7 @@ load_pool() {
     POOL_DIR="$d"
     [ -n "${POOL_NAME:-}" ] || die "POOL_NAME missing in $d/pool.env"
     : "${POOL_REPO:=}" "${POOL_SCOPE:=session}" "${POOL_OWNER:=}" "${MAX_NODES:=4}" "${SLOTS:=1}" "${SLOT_BIND:=none}" "${GPUS_PER_SLOT:=1}"
-    : "${ALLOC_ARGS:=}" "${RACE:=}" "${MIN_LEFT:=45}" "${IDLE_RELEASE_MIN:=5}" "${PLUGIN:=}"
+    : "${ALLOC_ARGS:=}" "${RACE:=}" "${MIN_LEFT:=10}" "${IDLE_RELEASE_MIN:=2}" "${PLUGIN:=}"
     ALERT_REGEX="${ALERT_REGEX-Traceback|CUDA error|out of memory|NaN|Inf\\b}"
     : "${ALERT_IGNORE_REGEX:=}" "${PROGRESS_REGEX:=}" "${STALL_MIN:=30}" "${NO_NODES_MIN:=60}" "${NOTIFY_DONE_REGEX:=}"
     if [ -n "$PLUGIN" ]; then
@@ -537,6 +537,50 @@ driver_tick() {
             [ "$nreq" -gt 0 ] && plog "migration: requested stop of $nreq item(s) on expiring allocations:$names"
         fi
     fi
+    # 5b. compaction (defrag): when queue is empty and no migration is in flight, consolidate the
+    # sparsest non-empty node onto free slots of other healthy nodes so the emptied node can be released.
+    if [ "$nq" -eq 0 ] && [ "$xdemand" -eq 0 ] && [ "${#a_id[@]}" -ge 2 ] && declare -F pool_request_stop >/dev/null; then
+        local in_flight=0 src="" src_run=99999 src_lm=99999 other_free=0 creq=0 cnames="" j
+        for f in "$D"/running/*.job.stop_requested; do [ -e "$f" ] && in_flight=$((in_flight + 1)); done
+        if [ "$in_flight" -eq 0 ]; then
+            for i in "${!a_id[@]}"; do
+                [ "${a_run[i]}" -gt 0 ] || continue
+                if [ "${a_run[i]}" -lt "$src_run" ] || { [ "${a_run[i]}" -eq "$src_run" ] && [ "${a_lm[i]}" -lt "$src_lm" ]; }; then
+                    src="$i"; src_run="${a_run[i]}"; src_lm="${a_lm[i]}"
+                fi
+            done
+            if [ -n "$src" ]; then
+                for j in "${!a_id[@]}"; do
+                    free[j]=0
+                    [ "$j" = "$src" ] && continue
+                    [ -f "$D/workers/${a_id[j]}.draining" ] && continue
+                    [ "${a_lm[j]}" -ge "$MIN_LEFT" ] && free[j]="${a_real[j]}"
+                    other_free=$((other_free + free[j]))
+                done
+                if [ "$other_free" -ge "$src_run" ]; then
+                    id="${a_id[src]}"
+                    touch "$D/workers/$id.draining"
+                    for r in "$D/running/"*"@$id".*.job; do
+                        [ -e "$r" ] || continue
+                        [ -e "$r.stop_requested" ] && continue
+                        need="$(item_min_left "$r")"; k=""
+                        for j in "${!a_id[@]}"; do [ "${free[j]}" -gt 0 ] && [ "${a_lm[j]}" -ge "$need" ] && { k="$j"; break; }; done
+                        [ -n "$k" ] || continue
+                        b="$(basename "$r" .job)"; n="${b%@*}"; slot="${b##*@}"; slot="${slot#*.}"
+                        echo "${a_id[k]}" >"$r.stop_requested" || continue
+                        free[k]=$((free[k] - 1)); creq=$((creq + 1)); cnames+=" $n"
+                        event "compact_stop $n from job$id ($src_run running) -> job${a_id[k]}"
+                        owner="$(sed -n '1,5{s/^# pool-owner:[[:space:]]*//p}' "$r" 2>/dev/null | head -1)"
+                        (cd "$POOL_REPO" && export POOL_DIR="$D" POOL_ITEM="$n" POOL_JOB="$id" POOL_SLOT="$slot" \
+                            POOL_TARGET_JOB="${a_id[k]}" PI_FLEET_SESSION="$owner" PI_SESSION_ID="$owner" &&
+                            pool_request_stop "$n" "$r") >>"$D/logs/driver.log" 2>&1 </dev/null ||
+                            plog "pool_request_stop $n failed (rc=$?)"
+                    done
+                    [ "$creq" -gt 0 ] && plog "compaction: draining job$id (${a_nodes[src]}, $src_run running) -> requested stop of $creq item(s):$cnames"
+                fi
+            fi
+        fi
+    fi
     # 6. releases. A fresh idle allocation that expiring items will move to is not idle-released;
     # idle slots of fresh allocations that also run items cover that demand first.
     local cover="$xdemand"
@@ -546,6 +590,9 @@ driver_tick() {
     for i in "${!a_id[@]}"; do
         id="${a_id[i]}"; lm="${a_lm[i]}"; nodes="${a_nodes[i]}"
         if [ "${a_run[i]}" -eq 0 ] && [ "${a_real[i]}" -eq "$SLOTS" ]; then
+            if [ -f "$D/workers/$id.draining" ]; then
+                release_alloc "$id" "compacted idle" "$nodes"; continue
+            fi
             if [ "$lm" -lt "$MIN_LEFT" ] && { [ "$nq" -eq 0 ] || [ "$lm" -lt "$minq" ]; }; then
                 release_alloc "$id" "expiring idle" "$nodes, $lm min left"; continue
             fi
@@ -626,6 +673,7 @@ slot_loop() {
     fi
     while :; do
         [ -f "$D/workers/$JOB.stop" ] && break
+        if [ -f "$D/workers/$JOB.draining" ]; then touch "$idle"; sleep "$POOL_IDLE_SLEEP_SEC"; continue; fi
         lm="$(left_min)"; r=""
         for f in "$D"/queue/*.job; do
             [ -e "$f" ] || continue
@@ -649,6 +697,8 @@ slot_loop() {
         [ -n "$hook" ] && touch "$hook"   # watchdog: pool not empty while the hook runs
         if [ "$rc" -eq 0 ]; then mv "$r" "$D/done/$name.job"
         elif [ "$rc" -eq 75 ]; then mv "$r" "$D/queue/$name.job"
+        elif tail -n 30 "$D/logs/$name.log" 2>/dev/null | grep -qE 'OutOfMemoryError|CUDA out of memory|Triton Error'; then
+            mv "$r" "$D/failed/$name.job"
         elif [ ! -f "$D/retries/$name" ]; then echo "$rc $(ts)" >"$D/retries/$name"; mv "$r" "$D/queue/$name.job"
         else mv "$r" "$D/failed/$name.job"; fi
         rm -f "$r.stop_requested"
