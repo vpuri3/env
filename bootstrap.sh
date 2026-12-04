@@ -859,6 +859,48 @@ configure_pi() {
     if [ "$(uname -s)" = Linux ]; then
         pi_set_default_theme "$agent_dir/settings.json" dark
     fi
+    if [ -n "${ENV_PI_DEFAULT_PROVIDER:-}" ] && [ -n "${ENV_PI_DEFAULT_MODEL:-}" ]; then
+        pi_set_default_model "$agent_dir/settings.json" "$ENV_PI_DEFAULT_PROVIDER" "$ENV_PI_DEFAULT_MODEL"
+    fi
+}
+
+# Set defaultProvider and defaultModel in pi's settings.json when env-deploy
+# forwards the laptop's default model.
+pi_set_default_model() {
+    local file="$1" provider="$2" model="$3"
+    [ -f "$file" ] || return 0
+    if ! command -v python3 >/dev/null 2>&1; then
+        warn "python3 not found; set defaultProvider/defaultModel in $file by hand"
+        return 0
+    fi
+    local result
+    result=$(python3 - "$file" "$provider" "$model" <<'EOF'
+import json, sys
+path, provider, model = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(path) as f:
+        settings = json.load(f)
+except (OSError, ValueError):
+    print("unreadable")
+    sys.exit(0)
+if not isinstance(settings, dict):
+    print("unreadable")
+    sys.exit(0)
+if settings.get("defaultProvider") == provider and settings.get("defaultModel") == model:
+    print("kept")
+    sys.exit(0)
+settings["defaultProvider"] = provider
+settings["defaultModel"] = model
+with open(path, "w") as f:
+    json.dump(settings, f, indent=2)
+    f.write("\n")
+print("set")
+EOF
+)
+    case "$result" in
+        set) info "set pi default model to $provider/$model in $file" ;;
+        unreadable) warn "could not parse $file; pi default model left unchanged" ;;
+    esac
 }
 
 # Add "theme": <name> to a pi settings.json that has no theme yet.

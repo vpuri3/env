@@ -18,6 +18,7 @@ in untracked files on each machine:
 | `~/.config/env/cluster.md` | per-cluster Slurm preferences and `SJOB_*` export block (skills `cluster-onboarding`, `slurm-preflight`) |
 | `~/.config/env/slurm.sh` | optional `SJOB_*` defaults for `bin/sjob` (account, partitions); project repos may set these instead |
 | `~/.config/env/gh_token` | optional GitHub token (mode 600) that bootstrap's `install-gh` step logs `gh` in with; `env-deploy` writes it from the laptop's `gh auth token` |
+| `~/.config/env/forward_files` | optional list of private paths (relative to `$HOME`, one per line) that `env-deploy` forwards to clusters (mode 600) alongside `~/.pi/agent/models.json` |
 
 Check `git diff --cached` for such strings before every commit. Examples in
 docs and skills use placeholders (`mycluster`, `/project/me`).

@@ -3,8 +3,10 @@
 #
 #   env-deploy CLUSTER           install your ssh key, then clone/update ~/env
 #                                there and run bootstrap.sh with the values below;
-#                                forwards this machine's `gh auth token` (if any)
-#                                to the cluster's ~/.config/env/gh_token first
+#                                forwards this machine's `gh auth token` (if any),
+#                                ~/.pi/agent/models.json, any files listed in
+#                                ~/.config/env/forward_files (paths relative to ~),
+#                                and pi's defaultProvider/defaultModel first
 #   env-deploy CLUSTER --probe   only show what the cluster looks like
 #
 # Values live on this machine only (not in the public repo), in
@@ -194,10 +196,30 @@ git checkout -q "$ENV_BRANCH"
 git merge -q --ff-only "origin/$ENV_BRANCH"
 exec bash "$HOME/env/bootstrap.sh"'
 
+PI_DEFAULT_PROVIDER="" PI_DEFAULT_MODEL=""
+if [ -f "$HOME/.pi/agent/settings.json" ] && command -v python3 >/dev/null 2>&1; then
+    IFS=$'\t' read -r PI_DEFAULT_PROVIDER PI_DEFAULT_MODEL < <(
+        python3 - "$HOME/.pi/agent/settings.json" <<'EOF'
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        s = json.load(f)
+except (OSError, ValueError):
+    sys.exit(0)
+if isinstance(s, dict):
+    p = s.get("defaultProvider")
+    m = s.get("defaultModel")
+    if isinstance(p, str) and isinstance(m, str) and p and m:
+        print(f"{p}\t{m}")
+EOF
+    ) || true
+fi
+
 remote_env="ENV_BRANCH=$(q "$branch") ENV_MACHINE=$(q "$MACHINE") ENV_MACHINE_NAMES=$(q "$MACHINE_NAMES")"
 remote_env="$remote_env ENV_PY_WD=$(q "$PY_WD")"
 remote_env="$remote_env ENV_STORAGE_DIR=$(q "$STORAGE_DIR") ENV_CACHE_ROOT=$(q "$CACHE_ROOT")"
 remote_env="$remote_env ENV_GIT_NAME=$(q "$GIT_NAME") ENV_GIT_EMAIL=$(q "$GIT_EMAIL")"
+remote_env="$remote_env ENV_PI_DEFAULT_PROVIDER=$(q "$PI_DEFAULT_PROVIDER") ENV_PI_DEFAULT_MODEL=$(q "$PI_DEFAULT_MODEL")"
 
 # This machine's gh token, if it has one, goes to the cluster's private
 # ~/.config/env/gh_token, where bootstrap logs gh in with it. Only through a
@@ -211,6 +233,56 @@ if command -v gh >/dev/null 2>&1 && gh_token=$(gh auth token -h github.com 2>/de
     fi
 fi
 unset gh_token
+
+# Forward private laptop files (mode 600, over stdin, never on a command line):
+# ~/.pi/agent/models.json (if present) and any paths listed in
+# ~/.config/env/forward_files (one path relative to $HOME per line).
+remote_put='umask 077; dst="$HOME/$1"; mkdir -p "$(dirname "$dst")" && cat > "$dst.new" && mv -f "$dst.new" "$dst"'
+forwarded=$'\n'
+
+forward_file() {
+    local rel="$1" src="$HOME/$1"
+    case "$forwarded" in
+        *$'\n'"$rel"$'\n'*) return 0 ;;
+    esac
+    forwarded="${forwarded}${rel}"$'\n'
+    if [ ! -f "$src" ]; then
+        printf 'env-deploy: skipping missing ~/%s\n' "$rel" >&2
+        return 0
+    fi
+    printf '== forwarding ~/%s to %s\n' "$rel" "$SSH_HOST"
+    # shellcheck disable=SC2029
+    if ! ssh "${cm[@]}" "$SSH_HOST" "bash -c $(q "$remote_put") _ $(q "$rel")" < "$src"; then
+        printf 'env-deploy: could not forward ~/%s\n' "$rel" >&2
+    fi
+}
+
+if [ -f "$HOME/.pi/agent/models.json" ]; then
+    forward_file ".pi/agent/models.json"
+fi
+
+if [ -f "$HOME/.config/env/forward_files" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [ -n "$line" ] || continue
+        case "$line" in '#'* ) continue ;; esac
+        line="${line#\~/}"
+        while :; do
+            case "$line" in
+                ./*) line="${line#./}" ;;
+                *) break ;;
+            esac
+        done
+        case "$line" in
+            ""|.|/*|..|../*|*/..|*/../*)
+                printf 'env-deploy: forward_files: ignoring invalid path %s\n' "$line" >&2
+                continue
+                ;;
+        esac
+        forward_file "$line"
+    done < "$HOME/.config/env/forward_files"
+fi
 
 printf '== bootstrapping ~/env (branch %s) on %s\n' "$branch" "$SSH_HOST"
 # shellcheck disable=SC2029

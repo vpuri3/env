@@ -329,6 +329,17 @@ bootstrap "$gid_home" ENV_GIT_NAME="Other" ENV_GIT_EMAIL=other@example.com
 check "existing user.email is kept" [ "$(run_in_home "$gid_home" -- git config --global --get user.email)" = mine@example.com ]
 check "existing user.name is kept" [ "$(run_in_home "$gid_home" -- git config --global --get user.name)" = "Test Name" ]
 
+# env-deploy's pi default model overrides settings.json; standalone bootstrap leaves it alone.
+pi_home=$(new_home pi-default-model)
+check "bootstrap applies ENV_PI_DEFAULT_PROVIDER/MODEL" bootstrap "$pi_home" ENV_PI_DEFAULT_PROVIDER=custom-hub ENV_PI_DEFAULT_MODEL=vendor/model-x
+check "defaultProvider updated" grep -Fq '"defaultProvider": "custom-hub"' "$pi_home/.pi/agent/settings.json"
+check "defaultModel updated" grep -Fq '"defaultModel": "vendor/model-x"' "$pi_home/.pi/agent/settings.json"
+check "re-run without ENV_PI_DEFAULT_* keeps model" bootstrap "$pi_home"
+check "defaultProvider preserved" grep -Fq '"defaultProvider": "custom-hub"' "$pi_home/.pi/agent/settings.json"
+check "defaultModel preserved" grep -Fq '"defaultModel": "vendor/model-x"' "$pi_home/.pi/agent/settings.json"
+check "re-run with new ENV_PI_DEFAULT_* updates model" bootstrap "$pi_home" ENV_PI_DEFAULT_PROVIDER=other-hub ENV_PI_DEFAULT_MODEL=vendor/model-y
+check "defaultModel replaced" grep -Fq '"defaultModel": "vendor/model-y"' "$pi_home/.pi/agent/settings.json"
+
 ###
 ### --only: just the named steps
 ###

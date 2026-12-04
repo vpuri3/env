@@ -51,7 +51,22 @@ values from `~/.config/env/clusters/<cluster>.sh` (private, not in the repo).
 | `local ~/env differs from origin/<branch>` | unpushed or unpulled commits; the cluster gets origin |
 | `== forwarding your gh token to X` | the laptop's `gh auth token` went (over ssh stdin) to the cluster's `~/.config/env/gh_token`, mode 600; bootstrap's `install-gh` step logs gh in with it |
 | `could not forward the gh token` | harmless; log in on the cluster with `gh auth login -h github.com -p ssh -w` |
+| `== forwarding ~/PATH to X` | forwarded `~/.pi/agent/models.json` or an entry from `~/.config/env/forward_files` over ssh stdin, mode 600 |
 | `== bootstrapping ~/env (branch B) on X` | handed over to bootstrap.sh on the cluster |
+
+## Forwarded private config & pi defaults
+
+Before running `bootstrap.sh`, `env-deploy` forwards private laptop state over
+ssh stdin (umask 077, mode 600, never on a command line):
+
+- **`~/.pi/agent/models.json`** (if present) — custom pi providers and models.
+- **`~/.config/env/forward_files`** (if present) — one path relative to `$HOME`
+  per line (`#` comments and blank lines ignored; e.g. `.config/env/api_key`),
+  written to the matching path under `$HOME` on the cluster.
+- **pi default model** — `defaultProvider` and `defaultModel` from the laptop's
+  `~/.pi/agent/settings.json` are passed via `ENV_PI_DEFAULT_PROVIDER` and
+  `ENV_PI_DEFAULT_MODEL`, and `bootstrap.sh` applies them to the cluster's
+  `~/.pi/agent/settings.json`.
 
 ## GitHub CLI login
 
