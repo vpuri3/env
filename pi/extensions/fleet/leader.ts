@@ -22,7 +22,7 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { inTmux } from "./cli.ts";
-import { focusNvim } from "./deck-client.ts";
+import { focusNvim, openDeck } from "./deck-client.ts";
 import { NvimUnreachable, nvimRequest, resolveNvim, type NvimPeer } from "./nvim.ts";
 import { fleetOf, ownPrompt } from "./shared.ts";
 import { openFilePicker, openGrepPicker, openToolPicker, pairNew } from "./view.ts";
@@ -147,6 +147,7 @@ export const ACTIONS: Readonly<Record<string, Action>> = {
 	commands: pickCommand,
 	"git-status": gitStatus,
 	"tool-output": (pi, ctx) => openToolPicker(pi, ctx),
+	sessions: (_pi, ctx) => (inTmux() ? openDeck(ctx) : undefined),
 };
 
 export function register(pi: ExtensionAPI): void {

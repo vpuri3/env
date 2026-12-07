@@ -652,6 +652,54 @@ test("closed sessions: under their repo after its live rows, the newest 3 then `
 	assert.deepEqual(of("open").at(-1)![1], { cwd: "/w/delta", focus: true });
 });
 
+test("c toggles concise mode: all closed sessions fold into `+# closed` under each repo", { skip }, () => {
+	const H = 3600_000;
+	const closed = (id: string, name: string, repo: string, ageH: number): Row => ({ id, file: `/s/${id}.jsonl`, name, unnamed: false, cwd: repo, repo, state: "closed", at: fx.now - ageH * H, counts: { working: 0, waiting: 0, done: 0, error: 0 } });
+	const extra = [1, 2].map((h) => closed(`alpha-${h}`, `alpha closed ${h}h`, fx.repos.alpha, h));
+	class Source extends dv.DeckSource {
+		override rows() {
+			return [...super.rows(), ...extra];
+		}
+	}
+	const { view } = makeView({ source: new Source(fx.env), height: 30 });
+	const names = () => screen(view, 72).filter((l) => l && !/^( j\/k|[╭│╰])/.test(l)).slice(0, -1);
+
+	// Default: alpha shows its 2 live rows + 3 closed rows (no `+N closed`).
+	let lines = names();
+	const alpha0 = lines.indexOf(` ▾ alpha (2, 3 closed)  ${fx.repos.alpha}`);
+	assert.ok(alpha0 >= 0, lines.join("\n"));
+	assert.deepEqual(lines.slice(alpha0 + 1, alpha0 + 6).map((l) => l.slice(0, 26).trimEnd()), [
+		"  ◐ ckpt restart",
+		"  ● physicsnemo sweep",
+		"  ◌ alpha closed 1h",
+		"  ◌ alpha closed 2h",
+		"  ◌ start the old run",
+	]);
+
+	// Press c: all 3 closed rows fold into `+3 closed`, and `[concise]` badge shows.
+	press(view, "c");
+	assert.equal(view.concise, true);
+	lines = names();
+	const alpha1 = lines.indexOf(` ▾ alpha (2, 3 closed)  ${fx.repos.alpha}`);
+	assert.deepEqual(lines.slice(alpha1 + 1, alpha1 + 4).map((l) => l.slice(0, 26).trimEnd()), [
+		"  ◐ ckpt restart",
+		"  ● physicsnemo sweep",
+		"  ⋯ +3 closed",
+	]);
+	assert.ok(screen(view, 72).some((l) => l.includes("[concise]")));
+
+	// Space on `+3 closed` unfolds them on demand, and pressing c again leaves concise mode.
+	selectLine(view, "+3 closed");
+	assert.match(screen(view, 72)[25]!, /^ 3 closed sessions in alpha · ⏎\/␣ show them$/);
+	press(view, KEY.space);
+	assert.ok(names().some((l) => l.includes("− hide 3 closed")));
+
+	press(view, "c");
+	assert.equal(view.concise, false);
+	assert.ok(!screen(view, 72).some((l) => l.includes("[concise]")));
+	assert.ok(!names().some((l) => l.includes("+3 closed")));
+});
+
 test("expanded subagents: unfinished ones first, then completed/stopped/failed; each most recently updated first", { skip }, () => {
 	type Thread = import("../../pi/extensions/fleet/registry.ts").FoldedThread;
 	const t = (path: string, state: string, updatedAt?: number): Thread => ({ path, type: "coder", state, updatedAt });

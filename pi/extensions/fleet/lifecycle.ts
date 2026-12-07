@@ -320,8 +320,16 @@ export function register(pi: ExtensionAPI): void {
 			}
 			if (me.role !== "pi" || me.fleetSession === sessionId) return;
 			const peer = await livePeer(pane);
+			const terms = me.fleetSession
+				? (await tmux(["list-panes", "-a", "-F", "#{pane_id}\t#{@pi_fleet_role}\t#{@pi_fleet_session}"]))
+						.split("\n")
+						.map((l) => l.split("\t"))
+						.filter(([id, role, sess]) => id && role === "term" && sess === me.fleetSession)
+						.map(([id]) => id!)
+				: [];
 			const args = ["set-option", "-p", "-t", pane, "@pi_fleet_session", sessionId];
 			if (peer) args.push(";", "set-option", "-p", "-t", peer.pane, "@pi_fleet_session", sessionId);
+			for (const term of terms) args.push(";", "set-option", "-p", "-t", term, "@pi_fleet_session", sessionId);
 			await tmux(args);
 			if (process.env.PI_FLEET_SESSION) process.env.PI_FLEET_SESSION = sessionId;
 			if (peer?.role === "nvim" && peer.nvimSock) {

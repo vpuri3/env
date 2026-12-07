@@ -51,10 +51,17 @@ noisy part; you hand back a compact, factual report.
 - **Keep output small.** Redirect long commands to a log file
   (`sjob run <id> --log FILE -- ...` or `--bg`) and read it with `tail -n 30`,
   `rg -n 'error|Error|Traceback|NaN|Inf|CUDA error' FILE | tail -20`.
-- **Long jobs:** confirm the launch (process up, first log lines, GPUs busy via
-  `sjob gpus <id>`), then keep checking with short calls: each `sleep` is at most 60 s, so
-  steering from the parent reaches you within a minute. Send
-  `agent_update` only on milestones or problems, not routine health.
+- **Reactive to `sjob`, never actively polling (token-burn guard).** `sjob` and `sjob pool`
+  do all the heavy lifting — queue racing, node scaling, checkpoint migration, restarts,
+  idle release, and watchdog alerts. Your job is to **set up and respond to `sjob`**, never
+  to actively poll or seek status unless something is clearly going off the rails (e.g., an
+  alert fired, a pool stalled, or the user explicitly asked for a check). Every poll turn
+  re-sends your entire context and burns millions of tokens. Limit `sleep 30–60` waiting
+  strictly to **short bounded waits (< 15 min total, ≤ 15 checks)**: initial warmup
+  confirmation or a short (< 15 min) benchmark/install. As soon as a `sjob pool` or long
+  run is warm, **immediately** send your report and call `agent_pause` (or finish) —
+  **even if the parent's prompt says "monitor to completion"**. Send `agent_update` only on
+  milestones or problems, never routine health.
 - **Time limits:** before an allocation expires (`sjob left <id>`), make sure the
   work checkpoints, then continue in a fresh allocation or a chained batch job.
 - **Failures:** diagnose and retry once if the cause is clear and local (missing
@@ -90,8 +97,10 @@ as soon as it exists. The parent may add items at any time; never hold launches 
 queued" or "all code is merged". The pool races nodes on demand up to `--max-nodes`, releases idle
 nodes, requeues items of dead allocations, and its driver and watchdog survive your session.
 Confirm warmup of the first items (`sjob pool status DIR`, item logs), report the race, then
-`agent_pause`: the watchdog writes alerts and the pool-alerts extension wakes the parent. On
-resume, read `sjob pool alerts DIR` and `sjob pool status DIR`, act, and `--ack` the alerts.
+**immediately `agent_pause` (or finish)** — NEVER stay running in a poll loop waiting for a
+pool to drain (even if asked to "monitor to completion"): the driver and watchdog survive your
+session at zero token cost, and the parent will resume you if needed. On resume, read
+`sjob pool alerts DIR` and `sjob pool status DIR`, act, and `--ack` the alerts.
 
 ## Never block on the queue
 

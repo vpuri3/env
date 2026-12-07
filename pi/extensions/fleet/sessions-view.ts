@@ -28,7 +28,7 @@
 import { execFile } from "node:child_process";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { decodeKittyPrintable, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { ctlSockPath, isDefaultSocket, readStatuses, tmuxBaseArgs } from "./cli.ts";
@@ -84,6 +84,19 @@ const RANK: Record<RowState, number> = {
 	closed: 6,
 };
 
+/**
+ * Paths of parent sessions that have been forked into another main session. Closed parents in this
+ * set are hidden from the session list so `/fork` chains don't leave dead duplicate rows behind
+ * (live sessions are never hidden, and diverging fork tips both appear).
+ */
+export function supersededParents(entries: Iterable<Pick<IndexEntry, "parentSession">>): Set<string> {
+	const parents = new Set<string>();
+	for (const e of entries) {
+		if (e.parentSession) parents.add(resolve(e.parentSession));
+	}
+	return parents;
+}
+
 /** The index plus the status files of this login node (§6: live status merged over the scan). */
 export function fleetSource(env: NodeJS.ProcessEnv = process.env, opts: { recent?: number } = {}): SessionsSource {
 	const index = new SessionIndex(env);
@@ -98,10 +111,12 @@ export function fleetSource(env: NodeJS.ProcessEnv = process.env, opts: { recent
 			}
 			const rows: SessionRow[] = [];
 			const shown = new Set<string>();
+			const extraMains: IndexEntry[] = [];
 			for (const { status, live } of readStatuses(env)) {
 				// A stale status of another host is just a session that is not running.
 				if (live === "stale") continue;
 				const entry = mains.get(status.sessionId) ?? (status.sessionFile ? index.get(status.sessionFile) : undefined);
+				if (entry && !mains.has(status.sessionId)) extraMains.push(entry);
 				shown.add(status.sessionId);
 				let counts = status.subagents ?? ZERO;
 				if (live === "crashed" && entry) {
@@ -125,7 +140,11 @@ export function fleetSource(env: NodeJS.ProcessEnv = process.env, opts: { recent
 					lastAssistant: status.lastAssistant,
 				});
 			}
-			const closed = [...mains.values()].filter((e) => !shown.has(e.id!)).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, recent);
+			const superseded = supersededParents([...mains.values(), ...extraMains]);
+			const closed = [...mains.values()]
+				.filter((e) => !shown.has(e.id!) && !superseded.has(resolve(e.path)))
+				.sort((a, b) => b.mtimeMs - a.mtimeMs)
+				.slice(0, recent);
 			for (const entry of closed) {
 				// No status file: a file still being written (pi outside the fleet) keeps its last fold
 				// until it settles rather than being re-folded every second.

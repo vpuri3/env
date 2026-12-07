@@ -87,8 +87,9 @@ function fakePi(opts: { main?: boolean; commands?: { name: string; description?:
 	return { pi, ctx, handlers, start, emit, notes, calls, sent, editor: { get: () => editorText, set: (t: string) => (editorText = t) } };
 }
 
-test("ACTIONS cover exactly the vim-mode leader maps", { skip }, () => {
-	assert.deepEqual(Object.keys(leader.ACTIONS).sort(), [...new Set(Object.values(vim.LEADER_MAPS))].sort());
+test("ACTIONS cover the vim-mode leader maps plus Esc's sessions action", { skip }, () => {
+	assert.deepEqual(Object.keys(leader.ACTIONS).sort(), [...new Set([...Object.values(vim.LEADER_MAPS), "sessions"])].sort());
+	assert.equal(Object.values(vim.LEADER_MAPS).includes("sessions"), false);
 	assert.equal(leader.ACTION_EVENT, vim.FLEET_ACTION_EVENT);
 });
 
@@ -180,7 +181,7 @@ test("files / git-files list their scope (non-TUI select path of the picker)", {
 });
 
 test("no leader maps for the deck or nvim (always on screen); /sessions opens the deck directly: its list in a deck pi, a notice outside tmux", { skip: skip || (!hasTmux && "tmux not found") }, async () => {
-	for (const gone of ["sessions", "sessions-popup", "nvim"]) assert.equal(Object.hasOwn(leader.ACTIONS, gone), false, gone);
+	for (const gone of ["sessions-popup", "nvim"]) assert.equal(Object.hasOwn(leader.ACTIONS, gone), false, gone);
 	const register = (f: ReturnType<typeof fakePi>) => {
 		const commands: Record<string, { description: string; handler: (args: string, ctx: unknown) => Promise<void> }> = {};
 		const svPi = { registerCommand: (name: string, c: any) => (commands[name] = c) } as any;

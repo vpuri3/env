@@ -19,11 +19,11 @@
  *   o                jump to the other end of the selection
  *   y / Enter        copy to the system clipboard (and the tmux buffer inside tmux),
  *                    then leave NORMAL mode and jump to the bottom, like copy-pipe-and-cancel
- *   Esc              clear the selection; else close the search. It never interrupts the agent
- *                    (ctrl+c does) and never rewinds (/rewind does; settings.json has
- *                    doubleEscapeAction "none"): Esc is the INSERT/NORMAL toggle, and a stray
- *                    second Esc must not abort a run. Idle, it still reaches pi's Esc (abort a
- *                    running `!` command, leave `!` bash mode).
+ *   Esc              clear the selection; else close the search; else focus the session picker
+ *                    (pi-fleet `sessions` action). Never interrupts the agent (ctrl+c does) and
+ *                    never rewinds (/rewind does).
+ *   Enter            copy selection in VISUAL mode; enter INSERT mode in NORMAL mode (never sends
+ *                    the prompt from NORMAL mode)
  *   q                leave NORMAL mode and jump to the bottom
  *   p                paste the last copy into the prompt (INSERT mode)
  *   i a I A          enter INSERT mode
@@ -43,8 +43,9 @@
  * Both modes: ctrl+c interrupts the agent while it is working (pi's default only clears
  * the prompt); when idle it clears the prompt / exits on a double press as usual.
  *
- * /rewind: pick an earlier prompt and fork the session from it (pi's /fork selector, what
- * Esc Esc did with doubleEscapeAction "fork").
+ * /rewind: pick an earlier prompt on the active branch and rewind in-place via
+ * ctx.navigateTree (same session file, no duplicate .jsonl; puts the prompt back in the
+ * editor). /fork remains available when you want a separate branched session file.
  *
  * Pi has a single custom-editor slot. Instead of taking it over, this extension wraps
  * whatever editor another extension installs there (pi-subagent-manager's Left/Right
@@ -93,7 +94,7 @@ let currentEditor: any;
 let agentBusy: () => boolean = () => false;
 let hasQueued: () => boolean = () => false;
 // Runs a leader action (set in session_start: emits pi-fleet:action on pi.events).
-let leaderAction: (name: string) => void = () => {};
+let leaderAction: (name: string, opts?: { silent?: boolean }) => void = () => {};
 
 /** The leader key (NORMAL mode). */
 export const LEADER_KEY = " ";
@@ -502,9 +503,14 @@ function withVim(Base: any) {
 				s.closeSearch();
 				return;
 			}
-			// Never interrupt here: ctrl+c does (a second Esc after INSERT -> NORMAL must not abort the
-			// run). Idle, pi's Esc still aborts a running `!` command or leaves bash mode.
-			if (!agentBusy()) super.handleInput(data);
+			// Never interrupt here: ctrl+c does. From plain NORMAL mode, jump to the session picker.
+			leaderAction("sessions", { silent: true });
+			return;
+		}
+
+		if (matchesKey(data, "enter")) {
+			if (this.anchor) return this.copySelection();
+			this.setMode("insert");
 			return;
 		}
 
@@ -656,7 +662,6 @@ function withVim(Base: any) {
 				return;
 		}
 
-		if (matchesKey(data, "enter") && this.anchor) return this.copySelection();
 		if (matchesKey(data, "ctrl+e")) return this.scrollKeepCursor(n);
 		if (matchesKey(data, "ctrl+y")) return this.scrollKeepCursor(-n);
 		if (matchesKey(data, "ctrl+d")) return this.scrollWithCursor(half);
@@ -809,15 +814,47 @@ function setSearchHighlight(tui: any): void {
 	tui.searchCurrentMatchStyle = paint(SEARCH_CURRENT, true);
 }
 
+function userMessageText(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.filter((b: any) => b?.type === "text" && typeof b.text === "string")
+		.map((b: any) => b.text)
+		.join("");
+}
+
 export default function (pi: ExtensionAPI) {
-	// What Esc Esc did (doubleEscapeAction "fork"): the editor's app.session.fork handler, which pi
-	// copies onto custom editors, opens the fork-from-an-earlier-prompt selector.
+	// Rewind in-place via navigateTree (branches inside the same .jsonl, restores the prompt
+	// to the editor) rather than forking to a new session file.
 	pi.registerCommand("rewind", {
-		description: "Rewind: fork the session from an earlier prompt (was Esc Esc)",
+		description: "Rewind to an earlier prompt in-place (no new session file)",
 		handler: async (_args, ctx) => {
-			const fork = currentEditor?.actionHandlers?.get("app.session.fork");
-			if (fork) fork();
-			else ctx.ui.notify("/rewind: no editor to rewind from", "warning");
+			if (!ctx.hasUI) return;
+			const branch = (ctx.sessionManager?.getBranch?.() ?? []) as any[];
+			const prompts: { entryId: string; text: string }[] = [];
+			for (const entry of branch) {
+				if (entry?.type !== "message" || entry.message?.role !== "user" || typeof entry.id !== "string") continue;
+				const text = userMessageText(entry.message.content).trim();
+				if (text) prompts.push({ entryId: entry.id, text });
+			}
+			if (!prompts.length) {
+				ctx.ui.notify("/rewind: no earlier prompts in this session", "warning");
+				return;
+			}
+			// Newest first so Enter immediately rewinds the last prompt.
+			const items = prompts.map((p, i) => {
+				const oneLine = p.text.replace(/\s+/g, " ").trim();
+				const preview = oneLine.length > 80 ? `${oneLine.slice(0, 79)}…` : oneLine;
+				return { entryId: p.entryId, label: `#${i + 1}  ${preview}` };
+			}).reverse();
+			const choice = await ctx.ui.select(
+				"Rewind to prompt (branches in-place):",
+				items.map((x) => x.label),
+			);
+			if (!choice) return;
+			const target = items.find((x) => x.label === choice);
+			if (!target) return;
+			await ctx.navigateTree(target.entryId, { summarize: false });
 		},
 	});
 	pi.on("session_start", (_event, ctx) => {
@@ -825,10 +862,10 @@ export default function (pi: ExtensionAPI) {
 
 		agentBusy = () => !ctx.isIdle();
 		hasQueued = () => ctx.hasPendingMessages();
-		leaderAction = (name) => {
+		leaderAction = (name, opts) => {
 			const event = { name, handled: false };
 			pi.events.emit(FLEET_ACTION_EVENT, event);
-			if (!event.handled) ctx.ui.notify("pi-fleet not loaded", "warning");
+			if (!event.handled && !opts?.silent) ctx.ui.notify("pi-fleet not loaded", "warning");
 		};
 
 		hookEditorSlot(ctx.ui, (base) => (tui: any, theme: any, keybindings: any) => {

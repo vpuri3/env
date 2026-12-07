@@ -5,6 +5,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { locatePiPackages, usePiPackages } from "../../pi/extensions/fleet/cli.ts";
 import { SAVE_INTERVAL_MS, SessionIndex, classifyHead, sessionDetail } from "../../pi/extensions/fleet/registry.ts";
@@ -115,6 +116,43 @@ test("source: a stale status of another host is not a remote row", { skip }, () 
 		writeFileSync(join(fx.statusDir, `${id}.json`), "junk"); // unparsable: skipped
 	}
 	assert.ok(!sv.fleetSource(fx.env).load().some((r) => r.id === id));
+});
+
+test("fleetSource: hides closed parents superseded by a main fork, keeps live parents and diverging tips", { skip }, () => {
+	const f = buildFixture();
+	try {
+		const dir = join(f.sessionsDir, "--fork-chain--");
+		const p1Id = "00000000-0000-7000-8000-00000000f001";
+		const c1Id = "00000000-0000-7000-8000-00000000f002";
+		const c2Id = "00000000-0000-7000-8000-00000000f003";
+		const liveParentId = "00000000-0000-7000-8000-00000000f004";
+		const liveChildId = "00000000-0000-7000-8000-00000000f005";
+		const writeJsonl = (id: string, parentSession?: string) => {
+			const file = join(dir, `2026-11-17T00-00-00-000Z_${id}.jsonl`);
+			const header = { type: "session", version: 3, id, timestamp: "2026-11-17T00:00:00.000Z", cwd: f.repos.beta, ...(parentSession ? { parentSession } : {}) };
+			const user = { type: "message", id: "u1", parentId: null, timestamp: "2026-11-17T00:00:01.000Z", message: { role: "user", content: [{ type: "text", text: `msg ${id}` }] } };
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(file, `${JSON.stringify(header)}\n${JSON.stringify(user)}\n`);
+			return file;
+		};
+		const p1 = writeJsonl(p1Id);
+		writeJsonl(c1Id, p1);
+		writeJsonl(c2Id, p1);
+		const liveParent = writeJsonl(liveParentId);
+		const liveChild = writeJsonl(liveChildId, liveParent);
+		const now = new Date().toISOString();
+		f.writeStatus(liveParentId, { v: 1, sessionId: liveParentId, sessionFile: liveParent, cwd: f.repos.beta, host: hostname(), pid: process.pid, state: "idle", acked: true, since: now, heartbeat: now, subagents: {} });
+		f.writeStatus(liveChildId, { v: 1, sessionId: liveChildId, sessionFile: liveChild, cwd: f.repos.beta, host: hostname(), pid: process.pid, state: "running", acked: false, since: now, heartbeat: now, subagents: {} });
+
+		const ids = new Set(sv.fleetSource(f.env).load().map((r) => r.id));
+		assert.ok(!ids.has(p1Id), "closed superseded parent is hidden");
+		assert.ok(ids.has(c1Id) && ids.has(c2Id), "diverging fork tips both appear");
+		assert.ok(ids.has(liveParentId) && ids.has(liveChildId), "live parent and live child both appear");
+		// Subagents referencing a main session as parentSession must never hide the main session.
+		assert.ok(ids.has(IDS.flare), "main session with subagent children stays visible");
+	} finally {
+		f.cleanup();
+	}
 });
 
 // ---------------------------------------------------------------- render and keys

@@ -243,29 +243,84 @@ test("without pi-fleet, a leader map says so", { skip }, () => {
 	assert.deepEqual(notes, ["pi-fleet not loaded"]);
 });
 
-test("Esc in NORMAL never interrupts a working agent; ctrl+c does", { skip }, () => {
-	const { editor, feed, setIdle } = setup();
+test("Esc in NORMAL jumps to the session picker (never interrupts); ctrl+c interrupts", { skip }, () => {
+	const { editor, feed, setIdle, actions } = setup();
 	let escapes = 0;
 	editor.onEscape = () => escapes++;
 	setIdle(false);
 	feed(ESC); // INSERT -> NORMAL
-	feed(ESC, ESC); // stray Escs in NORMAL
+	assert.deepEqual(actions, []);
+	feed(ESC); // NORMAL -> session picker
 	assert.equal(editor.mode, "normal");
-	assert.equal(escapes, 0, "Esc must not reach pi's interrupt while the agent works");
+	assert.equal(escapes, 0, "Esc must not reach pi's interrupt");
+	assert.deepEqual(actions, ["sessions"]);
 	feed("\x03"); // ctrl+c
 	assert.equal(escapes, 1);
-	// Idle, Esc still reaches pi's Esc (abort a `!` command, leave bash mode).
+	// Idle too: Esc in NORMAL still jumps to the session picker, not pi's Esc.
 	setIdle(true);
 	feed(ESC);
-	assert.equal(escapes, 2);
+	assert.equal(escapes, 1);
+	assert.deepEqual(actions, ["sessions", "sessions"]);
 });
 
-test("/rewind opens pi's fork selector (the editor's app.session.fork)", { skip }, async () => {
-	const { editor, commands, ctx, notes } = setup();
-	let forks = 0;
-	editor.actionHandlers.set("app.session.fork", () => forks++);
-	assert.ok(commands.rewind, "/rewind registered");
-	await commands.rewind!.handler("", ctx);
-	assert.equal(forks, 1);
+test("Esc in NORMAL without pi-fleet is silent (no warning)", { skip }, () => {
+	const { feed, notes } = setup({ fleet: false });
+	feed(ESC, ESC);
 	assert.deepEqual(notes, []);
+});
+
+test("Enter in NORMAL enters INSERT without submitting the prompt; VISUAL Enter still copies", { skip }, () => {
+	const { editor, feed } = setup();
+	let submitted = 0;
+	editor.onSubmit = () => submitted++;
+	feed("h", "i", ESC); // type "hi", switch to NORMAL
+	assert.equal(editor.mode, "normal");
+	feed("\r"); // Enter in NORMAL -> INSERT, no submit
+	assert.equal(editor.mode, "insert");
+	assert.equal(submitted, 0);
+	assert.equal(editor.getText(), "hi");
+	// VISUAL mode Enter still copies and leaves NORMAL without submitting.
+	feed(ESC, "v", "\r");
+	assert.equal(submitted, 0);
+	assert.equal(editor.mode, "insert");
+	assert.ok(editor.lastCopy);
+});
+
+test("/rewind navigates in-place via navigateTree (newest prompt first, no fork)", { skip }, async () => {
+	const { commands, ctx, notes } = setup();
+	assert.ok(commands.rewind, "/rewind registered");
+	let branch: any[] = [];
+	const navigated: Array<{ targetId: string; options: any }> = [];
+	let selectChoices: string[] = [];
+	let pickIndex: number | undefined = 0;
+	ctx.sessionManager = { getBranch: () => branch };
+	ctx.ui.select = async (_title: string, options: string[]) => {
+		selectChoices = options;
+		return pickIndex === undefined ? undefined : options[pickIndex];
+	};
+	ctx.navigateTree = async (targetId: string, options: any) => {
+		navigated.push({ targetId, options });
+		return { cancelled: false };
+	};
+
+	// Empty session warns and does not navigate.
+	await commands.rewind!.handler("", ctx);
+	assert.equal(navigated.length, 0);
+	assert.equal(notes.length, 1);
+
+	branch = [
+		{ type: "message", id: "u1", message: { role: "user", content: [{ type: "text", text: "first prompt" }] } },
+		{ type: "message", id: "a1", message: { role: "assistant", content: [{ type: "text", text: "reply 1" }] } },
+		{ type: "message", id: "u2", message: { role: "user", content: "second prompt" } },
+	];
+	// Newest first: index 0 is u2.
+	pickIndex = 0;
+	await commands.rewind!.handler("", ctx);
+	assert.deepEqual(selectChoices, ["#2  second prompt", "#1  first prompt"]);
+	assert.deepEqual(navigated, [{ targetId: "u2", options: { summarize: false } }]);
+
+	// Cancel does nothing.
+	pickIndex = undefined;
+	await commands.rewind!.handler("", ctx);
+	assert.equal(navigated.length, 1);
 });
