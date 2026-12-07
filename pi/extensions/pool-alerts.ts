@@ -61,16 +61,21 @@ export function stillTracked(alerts: Alert[], registered: Set<string>, stopped: 
 	return alerts.filter((a) => registered.has(a.dir) && !(a.kind === "stale" && stopped(a.dir)));
 }
 
-/** Delivery rule: id in owners, else (no owners) fallback by scope + cwd-in-repo. */
-export function shouldDeliver(owners: string[], me: string, scope: Scope, inRepo: boolean): boolean {
-	if (owners.length) return !!me && owners.includes(me);
+function idMatches(me: string | string[], candidates: string[]): boolean {
+	const ids = Array.isArray(me) ? me.filter(Boolean) : me ? [me] : [];
+	return ids.length > 0 && ids.some((id) => candidates.includes(id));
+}
+
+/** Delivery rule: any live session id in owners, else (no owners) fallback by scope + cwd-in-repo. */
+export function shouldDeliver(owners: string[], me: string | string[], scope: Scope, inRepo: boolean): boolean {
+	if (owners.length) return idMatches(me, owners);
 	return scope !== "cluster" && inRepo;
 }
 
 /** Does this session receive pool-level alerts for the pool? */
-export function receivesPoolAlerts(e: PoolEntry, me: string, inRepo: boolean, ownsItem: boolean): boolean {
+export function receivesPoolAlerts(e: PoolEntry, me: string | string[], inRepo: boolean, ownsItem: boolean): boolean {
 	if (ownsItem) return true;
-	if (e.scope === "session" && e.owner) return !!me && e.owner === me;
+	if (e.scope === "session" && e.owner) return idMatches(me, [e.owner]);
 	return e.scope !== "cluster" && inRepo;
 }
 
@@ -172,8 +177,8 @@ export default function (pi: ExtensionAPI) {
 
 	const isStopped = (dir: string) => existsSync(join(dir, "DRIVER_STOP"));
 	const age = (f: string) => { try { return Date.now() - statSync(f).mtimeMs; } catch { return Infinity; } };
-	const ownsItem = (dir: string, me: string) => {
-		if (!me) return false;
+	const ownsItem = (dir: string, me: string[]) => {
+		if (!me.length) return false;
 		for (const sub of ["queue", "running"]) {
 			let names: string[] = [];
 			try { names = readdirSync(join(dir, sub)); } catch { continue; }
@@ -183,14 +188,26 @@ export default function (pi: ExtensionAPI) {
 					const b = Buffer.alloc(512);
 					let k = 0;
 					try { k = readSync(fd, b, 0, 512, 0); } finally { closeSync(fd); }
-					if (parsePoolOwner(b.subarray(0, k).toString("utf8")) === me) return true;
+					const owner = parsePoolOwner(b.subarray(0, k).toString("utf8"));
+					if (owner && me.includes(owner)) return true;
 				} catch { /* skip */ }
 			}
 		}
 		return false;
 	};
 
-	const scan = (cwd: string, me: string) => {
+	const resolveMyIds = (sm: any): string[] => {
+		const ids = new Set<string>();
+		if (process.env.PI_FLEET_SESSION) ids.add(process.env.PI_FLEET_SESSION);
+		if (process.env.PI_SESSION_ID) ids.add(process.env.PI_SESSION_ID);
+		try {
+			const sid = sm?.getSessionId?.();
+			if (sid) ids.add(sid);
+		} catch { /* none */ }
+		return [...ids];
+	};
+
+	const scan = (cwd: string, me: string[], initial: boolean) => {
 		const reg = registryDir();
 		let names: string[] = [];
 		try { names = readdirSync(reg).filter((n) => n.endsWith(".pool")); } catch { /* none */ }
@@ -219,11 +236,15 @@ export default function (pi: ExtensionAPI) {
 				} catch { /* ignore */ }
 				const known = offsets.has(file);
 				if (!known) {
-					// new pool: start at its end (only alerts after we noticed it)
-					let size = 0;
-					try { size = statSync(file).size; } catch { /* not yet */ }
-					offsets.set(file, size);
-					continue;
+					if (initial) {
+						// pre-existing pool at session start: tail from end
+						let size = 0;
+						try { size = statSync(file).size; } catch { /* not yet */ }
+						offsets.set(file, size);
+						continue;
+					}
+					// pool created during this session: read from start so early alerts are never missed
+					offsets.set(file, 0);
 				}
 				const r = readNew(file, offsets.get(file)!);
 				offsets.set(file, r.offset);
@@ -262,11 +283,9 @@ export default function (pi: ExtensionAPI) {
 		if (c.mode !== "tui" && c.mode !== "rpc") return;
 		if (isSubagentSession(c.sessionManager as any)) return;
 		const cwd = c.cwd;
-		let me = process.env.PI_FLEET_SESSION || process.env.PI_SESSION_ID || "";
-		if (!me) { try { me = (c.sessionManager as any).getSessionId?.() || ""; } catch { /* none */ } }
-		scan(cwd, me);
+		scan(cwd, resolveMyIds(c.sessionManager), true);
 		poll = setInterval(() => {
-			try { scan(cwd, me); } catch { /* ignore */ }
+			try { scan(cwd, resolveMyIds(c.sessionManager), false); } catch { /* ignore */ }
 		}, POLL_MS);
 		poll.unref?.();
 	});

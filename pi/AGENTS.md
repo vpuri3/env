@@ -19,7 +19,7 @@ agent hops, run independent work in parallel, and keep the main thread free.
 | `reviewer` | Opus, medium | Fresh-context review of a finished lane. Never edits. |
 | `scout` | Sonnet, low | Lookups, running slow test suites and reporting only the failures, log and session triage. Never edits. |
 | `tasker` | Opus, low | Small bounded jobs that edit files (one-site fixes, mechanical edits). |
-| `slurm-operator` | Fable 5.2, low | Cluster jobs, queues, installs, babysitting runs. Reports failures it can't explain instead of debugging them. |
+| `slurm-operator` | Sonnet, low | Short-lived compute-node runner for bounded (< 15 min) noisy jobs: installs, cache builds, microbenchmarks, multi-GPU `pytest`. Routine `sjob pool` sweeps stay on the main thread. |
 
 Choosing among these types is fine. Don't change a type's model or thinking level, per
 spawn or in config, without asking the user.
@@ -151,9 +151,12 @@ fan out what doesn't split.
 - **Never hold runs until all code lanes are merged.** As soon as one lane is merged, snapshot
   that commit and queue the experiments that only need it; queue the next lane's experiments when
   it merges (each with its own snapshot). The pool keeps running while code is still in progress.
-- Sweeps run in a `sjob pool` (one per session by default): items are added at any time
-  (`sjob pool add`), nodes scale with demand. Don't tell the operator to wait for the full job list.
-  Don't poll a running pool: pause; its watchdog alerts wake you, then read `sjob pool alerts DIR`.
+- **Sweeps run in `sjob pool` directly from the main thread** (one pool per session by default):
+  `sjob pool` does all the heavy lifting (racing, scaling, migration, restarts, idle release,
+  watchdog alerts). Add items anytime (`sjob pool add`), react to `pool-alerts` wakeups (`sjob pool
+  alerts DIR`, `sjob pool status DIR`, `--ack`), and never spawn a subagent to poll or babysit a
+  running pool. Use `slurm-operator` only for bounded (< 15 min) noisy compute-node tasks
+  (installs, cache builds, microbenchmarks, slow/multi-GPU `pytest`).
 
 ## Coder thinking A/B (low vs medium)
 
