@@ -278,7 +278,7 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
-	pi.on("session_start", async (_event, c) => {
+	const startFor = (c: any) => {
 		stop();
 		if (c.mode !== "tui" && c.mode !== "rpc") return;
 		if (isSubagentSession(c.sessionManager as any)) return;
@@ -288,7 +288,11 @@ export default function (pi: ExtensionAPI) {
 			try { scan(cwd, resolveMyIds(c.sessionManager), false); } catch { /* ignore */ }
 		}, POLL_MS);
 		poll.unref?.();
-	});
+	};
+
+	pi.on("session_start", async (_event, c) => startFor(c));
+	pi.on("session_switch", async (_event, c) => startFor(c));
+	pi.on("session_fork", async (_event, c) => startFor(c));
 
 	pi.on("session_shutdown", async () => stop());
 }
