@@ -111,6 +111,8 @@ export const LEADER_MAPS: Readonly<Record<string, string>> = {
 export const LEADER_TIMEOUT_MS = 1000;
 /** pi.events channel; the handler sets `handled = true` synchronously when it takes the action. */
 export const FLEET_ACTION_EVENT = "pi-fleet:action";
+/** pi.events channel; lets pi-fleet's control socket switch vim mode (e.g. normal on focus from deck). */
+export const VIM_MODE_EVENT = "pi-fleet:vim-mode";
 
 function findBox(box: any, scrollView: any): any {
 	if (!box) return undefined;
@@ -824,6 +826,12 @@ function userMessageText(content: unknown): string {
 }
 
 export default function (pi: ExtensionAPI) {
+	pi.events.on(VIM_MODE_EVENT, (data: any) => {
+		const mode = data?.mode;
+		if ((mode === "normal" || mode === "insert") && currentEditor && currentEditor.mode !== mode) {
+			currentEditor.setMode(mode);
+		}
+	});
 	// Rewind in-place via navigateTree (branches inside the same .jsonl, restores the prompt
 	// to the editor) rather than forking to a new session file.
 	pi.registerCommand("rewind", {

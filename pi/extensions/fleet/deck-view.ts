@@ -2381,6 +2381,7 @@ export function tmuxOps(env: NodeJS.ProcessEnv, list: Pick<DeckList, "serial">, 
 				const panes = await deckPanes(env);
 				notePanes(panes);
 				if (!(await showIn(panes, { session: id }))) return false;
+				void sendControl(ctlSockPath(id, env), { type: "vim_mode", mode: "normal" }).catch(() => {});
 				await focusSlot(env);
 				return true;
 			});

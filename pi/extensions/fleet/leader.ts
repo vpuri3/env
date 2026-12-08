@@ -28,6 +28,7 @@ import { fleetOf, ownPrompt } from "./shared.ts";
 import { openFilePicker, openGrepPicker, openToolPicker, pairNew } from "./view.ts";
 
 export const ACTION_EVENT = "pi-fleet:action";
+export const VIM_MODE_EVENT = "pi-fleet:vim-mode";
 
 export interface ActionEvent {
 	name: string;
@@ -162,6 +163,12 @@ export function registerLeader(pi: ExtensionAPI, actions: Readonly<Record<string
 	});
 	pi.on("session_shutdown", async () => {
 		uiCtx = undefined;
+	});
+	fleetOf(pi).control.on("vim_mode", (message) => {
+		if (!fleetOf(pi).main) throw new Error("not a main session");
+		if (message.mode !== "normal" && message.mode !== "insert") throw new Error("mode must be normal or insert");
+		pi.events.emit(VIM_MODE_EVENT, { mode: message.mode });
+		return {};
 	});
 	pi.events.on(ACTION_EVENT, (data) => {
 		const event = data as ActionEvent | undefined;

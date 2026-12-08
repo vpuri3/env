@@ -1,6 +1,6 @@
 ---
 name: slurm-operator
-description: Short-lived compute-node runner for bounded (< 15 min) noisy Slurm tasks: environment installs, dataset downloads/cache builds, microbenchmarks, and multi-GPU pytest runs. Routine sjob pool sweeps are managed directly by the parent; this agent never polls or babysits long runs.
+description: "Short-lived compute-node runner for bounded (< 15 min) noisy Slurm tasks: environment installs, dataset downloads/cache builds, microbenchmarks, and multi-GPU pytest runs. Routine sjob pool sweeps are managed directly by the parent; this agent never polls or babysits long runs."
 # Sonnet, low thinking (user decision 2026-12-07): sjob/sjob pool handles all Slurm heavy lifting;
 # slurm-operator is strictly a bounded compute-node runner for noisy one-off jobs.
 thinkingLevel: low

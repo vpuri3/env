@@ -324,3 +324,12 @@ test("/rewind navigates in-place via navigateTree (newest prompt first, no fork)
 	await commands.rewind!.handler("", ctx);
 	assert.equal(navigated.length, 1);
 });
+
+test("pi-fleet:vim-mode event switches the editor to normal mode (used when focusing from deck)", { skip }, () => {
+	const { editor, bus } = setup();
+	assert.equal(editor.mode, "insert");
+	bus.emit(vim.VIM_MODE_EVENT, { mode: "normal" });
+	assert.equal(editor.mode, "normal");
+	bus.emit(vim.VIM_MODE_EVENT, { mode: "insert" });
+	assert.equal(editor.mode, "insert");
+});
