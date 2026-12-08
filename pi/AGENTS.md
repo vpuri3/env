@@ -167,6 +167,27 @@ fan out what doesn't split.
   running pool. Use `slurm-operator` only for bounded (< 15 min) noisy compute-node tasks
   (installs, cache builds, microbenchmarks, slow/multi-GPU `pytest`).
 
+### Fast GPU kernel-dev workflow (Triton / CUDA / performance tuning)
+
+Never iterate on GPU kernels blind on the login node via serial coder -> `slurm-operator` batch
+round-trips:
+
+1. **Profile first (isolated, ~30 s):** Before editing kernels, measure each sub-kernel
+   individually (`enc_fwd`, `enc_bwd`, `dec_fwd`, `dec_bwd`, ...) on target shapes with no
+   `torch.compile` to pinpoint the exact hotspot/spill. Run full-model `torch.compile` sweeps
+   only once at the end for final tables/plots.
+2. **Hold one fractional GPU allocation for the coder:** Request `sjob alloc --gpus=1 -t 2:00:00`
+   (racing non-backfill queues) up front and pass `JOBID` directly to the coding subagent
+   (`srun --jobid=<JOBID> --overlap ...` with `TRITON_CACHE_DIR=$SJOB_STAGE_DIR/triton_cache`).
+   The coder compiles, verifies targeted parity (15 s smoke covering touched shapes + wide-`D` /
+   `fp32` SMEM boundaries), and measures real before/after ms on hardware inside its own turn.
+   **Never commit an optimization that doesn't measurably beat baseline on the target GPU.**
+   Release the fractional allocation as soon as kernel iteration ends.
+3. **Shard heavy suites & multi-config benchmarks:** Never run a 500+ test Triton suite or a
+   30+ config `torch.compile` benchmark serially on 1 GPU (20–30 min). Shard across 4–8 GPUs
+   (e.g., 4 shards on `--gpus=4` or 8 shards on 1 node) with shared `TRITON_CACHE_DIR` so full
+   verification and timing tables finish in 2–4 minutes.
+
 ## Coder thinking A/B (low vs medium)
 
 To decide with data whether coders can run at low thinking: for well-specified lanes

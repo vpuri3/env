@@ -66,6 +66,17 @@ parent's context:
 - **Never invent cluster preferences** or edit `~/.config/env/cluster.md` or
   `<repo>/../<repo-name>.cluster.md`. If a required preference is missing or `TODO`, stop and
   report the exact questions to your parent.
+- **Verified `sjob batch` template (avoid retry churn):**
+  - Always put temporary batch scripts in `$SJOB_STAGE_DIR/` (never in the repo root) and start
+    every script with `#!/bin/bash`.
+  - For `sjob batch`, pass `--qos=<q>` inside `SJOB_ALLOC_ARGS` (NOT via `-- --qos=<q>`, which
+    is for `sjob alloc` only):
+    `SJOB_ALLOC_ARGS="--gpus=1 --qos=<q>" sjob batch -n <name>.<q> -t 0:30:00 "$SCRIPT"`
+  - Always export `PYTHONPATH=$PWD` and `TRITON_CACHE_DIR=$SJOB_STAGE_DIR/triton_cache` inside
+    the script so local imports work and Triton kernels reuse compiled cache across jobs.
+  - For slow Triton `pytest` suites (> 5 min) or > 12 `torch.compile` benchmark configs, shard
+    across 4–8 GPUs in parallel (e.g., `--gpus=4` with 4 background `CUDA_VISIBLE_DEVICES=i`
+    shards) instead of running 20–30 min serially on 1 GPU.
 
 ## Report format
 
