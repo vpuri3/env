@@ -48,6 +48,11 @@ parent's context:
 - **Race queues by default** using the exact race order in `~/.config/env/cluster.md` (never
   race `free`/backfill). Keep the first to start (highest in race order on ties) and
   immediately `sjob cancel` the losers. Include a 1-row race summary in your report.
+- **CPU queue 2-min fallback:** never wait more than 2 min pending on a CPU-only partition
+  (`cpu` / `cpu_datamover`). If still pending after 2 min, immediately launch a 1–2 GPU
+  fractional job on the GPU partition (e.g., `batch` with `--gpus=1` or `--gpus=2`, racing
+  the cluster's non-backfill queues), keep the first to start, and cancel the pending CPU
+  job plus all race losers.
 - **Heavy work runs on compute nodes**, never on the login node (installs, builds, cache
   extraction, GPU benchmarks, `pytest`, `fast-cp`/`fast-rm`/`fast-du`).
 - **Release what you create.** Cancel any allocation you created as soon as your bounded

@@ -178,6 +178,18 @@ sjob cancel <loser-id>                   # each loser, own jobs only
 SJOB_ALLOC_ARGS="$SJOB_ALLOC_ARGS --qos=short" sjob batch -n myproj.train -t 2:00:00 train.sh > race-short.out 2>&1 &
 ```
 
+**CPU partition 2-min fallback:** do not sit pending on a CPU partition (`cpu` / `cpu_datamover`)
+for more than 2 minutes. If a CPU job is still `PD` after 2 min, immediately submit a 1–2 GPU
+fractional job on the GPU partition (`--gpus=1` or `--gpus=2`, no `--exclusive`) racing the
+cluster's non-backfill queues against the pending CPU job; keep whichever starts first and
+cancel the rest.
+
+**CPU partition 2-min fallback:** do not sit pending on a CPU partition (`cpu` / `cpu_datamover`)
+for more than 2 minutes. If a CPU job is still `PD` after 2 min, immediately submit a 1–2 GPU
+fractional job on the GPU partition (`--gpus=1` or `--gpus=2`, no `--exclusive`) racing the
+cluster's non-backfill queues against the pending CPU job; keep whichever starts first and
+cancel the rest.
+
 `sjob cancel` refuses `$SLURM_JOB_ID` without `--force`.
 
 ## Backfill (only on request, never raced)
