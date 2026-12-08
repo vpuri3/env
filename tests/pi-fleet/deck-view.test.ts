@@ -223,15 +223,15 @@ test("layout: repo groups with their closed sessions after the live ones, then o
 	assert.deepEqual(lines.slice(0, 13), [
 		` ▾ gamma (1, 1 closed)  ${fx.repos.gamma}`,
 		"  ? flare refactor                     question 12m       $0.80       1?",
-		"  ◌ what does gamma do?                2d ago",
+		"  ⋯ +1 closed",
 		` ▾ beta (2, 1 closed)  ${fx.repos.beta}`,
 		"  ✕ crashy                             crashed just now               1◌",
 		"  ⇢ notes                              live on other-n…",
-		"  ◌ forked idea                        1d ago",
+		"  ⋯ +1 closed",
 		` ▾ alpha (2, 1 closed)  ${fx.repos.alpha}`,
 		"  ◐ ckpt restart                       done 2m ago        $0.40",
 		"▌› ● physicsnemo sweep                  bash 4m            $3.41 2● 1? 3◐",
-		"  ◌ start the old run                  3h ago                      1◐ 1◌",
+		"  ⋯ +1 closed",
 		" ▾ outside (your tmux) (1)",
 		"  ◐ notes outside ⇱ win 3              done 5m ago",
 	]);
@@ -282,9 +282,9 @@ test("stable order: status changes keep rows in place; new sessions go last in t
 			.filter((l) => /^  [^ ▾▸]/.test(l))
 			.map((l) => l.slice(4, 34).trim());
 	const before = names();
-	assert.deepEqual(before.slice(0, 5), ["flare refactor", "what does gamma do?", "crashy", "notes", "forked idea"]);
+	assert.deepEqual(before.slice(0, 5), ["flare refactor", "+1 closed", "crashy", "notes", "+1 closed"]);
 	const alpha = before.indexOf("ckpt restart");
-	assert.deepEqual(before.slice(alpha, alpha + 3), ["ckpt restart", "physicsnemo sweep", "start the old run"]);
+	assert.deepEqual(before.slice(alpha, alpha + 3), ["ckpt restart", "physicsnemo sweep", "+1 closed"]);
 	view.selectSession(IDS.ckpt);
 	await clock.advance(100);
 
@@ -295,22 +295,22 @@ test("stable order: status changes keep rows in place; new sessions go last in t
 		),
 		{ ...rows.find((r) => r.id === IDS.sweep)!, id: "00000000-0000-7000-8000-0000000000ee", name: "brand new one", state: "idle", at: fx.now, status: undefined } as Row,
 	];
+	view.setPanes(PANES.filter((p) => p.session !== IDS.ckpt));
 	view.refresh();
 	const after = names();
 	const a2 = after.indexOf("ckpt restart");
 	assert.ok(a2 >= 0, "the closed session stays in place");
-	assert.deepEqual(after.slice(a2, a2 + 4), ["ckpt restart", "physicsnemo sweep", "brand new one", "start the old run"], "new live row after the known live ones");
+	assert.deepEqual(after.slice(a2, a2 + 4), ["ckpt restart", "physicsnemo sweep", "brand new one", "+1 closed"], "new live row after the known live ones");
 	assert.deepEqual(after.slice(0, a2), before.slice(0, alpha), "the groups above did not move");
 	assert.match(screen(view, 90).find((l) => l.startsWith("▌"))!, /ckpt restart/, "the selection did not move");
 
-	// r: the rules again (question first in alpha, the closed ckpt among alpha's closed rows); same row selected.
+	// r: the rules again (question first in alpha, the closed ckpt folded into `+2 closed`).
 	press(view, "r");
 	await clock.advance(100);
 	const resorted = names();
 	const a3 = resorted.indexOf("physicsnemo sweep");
 	assert.equal(resorted[a3 + 1], "brand new one");
-	assert.ok(resorted.indexOf("ckpt restart") > resorted.indexOf("brand new one"), "closed after live");
-	assert.match(screen(view, 90).find((l) => l.startsWith("▌"))!, /ckpt restart/);
+	assert.equal(resorted[a3 + 2], "+2 closed", "closed folded into +N closed on r");
 	assert.match(screen(view, 140).at(-1)!, /r refresh/);
 	assert.equal(of("detach").length, 0);
 });
@@ -331,6 +331,7 @@ test("ANSI colors (§6): active blue 75, working purple 141 (autonomous: purple 
 		const view = new dv.DeckView({ source, ops: fakeOps().ops, style: sv.ansiStyle, height: () => 22, requestRender: () => {}, deckSocket: "/tmp/fake-deck-sock", now: () => fx.now, timers: clock });
 		view.setPanes(PANES);
 		view.refresh();
+		view.selectSession(IDS.old); // unfold alpha's closed row so closed color is rendered
 		view.selectSession(IDS.ckpt);
 		return view.render(90);
 	};
@@ -475,8 +476,8 @@ test("rows without a pane preview in the holder: card for closed/remote/outside;
 
 test("subagent rows: Space expands, the holder shows the transcript tail, re-read on fs.watch of its JSONL", { skip }, async () => {
 	const { view, clock, of, watchers, calls } = makeView({ height: 30 });
-	// old run (closed, under alpha): expand it.
-	selectLine(view, "start the old run");
+	// old run (closed, under alpha): unfold via selectSession and expand it.
+	view.selectSession(IDS.old);
 	press(view, KEY.space);
 	selectLine(view, "/runner");
 	await clock.advance(50);
@@ -583,7 +584,7 @@ test("§16: a live deck session's subagent row shows its agent view in the main'
 	assert.deepEqual(of("agentsClose"), []);
 });
 
-test("closed sessions: under their repo after its live rows, the newest 3 then `+N closed`; closed-only repos last, folded; a search shows all", { skip }, async () => {
+test("closed sessions: under their repo folded into `+N closed`; closed-only repos last, folded; a search shows all", { skip }, async () => {
 	const H = 3600_000;
 	const closed = (id: string, name: string, repo: string, ageH: number): Row => ({ id, file: `/s/${id}.jsonl`, name, unnamed: false, cwd: repo, repo, state: "closed", at: fx.now - ageH * H, counts: { working: 0, waiting: 0, done: 0, error: 0 } });
 	const extra = [
@@ -601,37 +602,37 @@ test("closed sessions: under their repo after its live rows, the newest 3 then `
 	let lines = names();
 	const alpha = lines.indexOf(` ▾ alpha (2, 6 closed)  ${fx.repos.alpha}`);
 	assert.ok(alpha >= 0, lines.join("\n"));
-	assert.deepEqual(lines.slice(alpha + 1, alpha + 7).map((l) => l.slice(0, 26).trimEnd()), [
+	assert.deepEqual(lines.slice(alpha + 1, alpha + 4).map((l) => l.slice(0, 26).trimEnd()), [
 		"  ◐ ckpt restart",
 		"  ● physicsnemo sweep",
-		"  ◌ alpha closed 1h",
-		"  ◌ alpha closed 2h",
-		"  ◌ start the old run",
-		"  ⋯ +3 closed",
+		"  ⋯ +6 closed",
 	]);
 	// The closed-only repo comes after every group with live sessions (outside included), folded.
 	assert.equal(lines.at(-1), " ▸ delta (2 closed)  /w/delta");
 	assert.ok(lines.indexOf(" ▾ outside (your tmux) (1)") < lines.length - 1);
-	// Enter on `+3 closed`: all of alpha's closed sessions, the selection on the first one it showed.
-	selectLine(view, "+3 closed");
-	assert.match(screen(view, 72)[25]!, /^ 3 older closed sessions in alpha · ⏎\/␣ show them$/);
+	// Enter on `+6 closed`: all of alpha's closed sessions, the selection on the first one it showed.
+	selectLine(view, "+6 closed");
+	assert.match(screen(view, 72)[25]!, /^ 6 closed sessions in alpha · ⏎\/␣ show them$/);
 	press(view, KEY.enter);
 	lines = names();
-	assert.deepEqual(lines.slice(alpha + 5, alpha + 10).map((l) => l.slice(0, 26).trimEnd()), [
+	assert.deepEqual(lines.slice(alpha + 3, alpha + 10).map((l) => l.slice(0, 26).trimEnd()), [
+		"▌› ◌ alpha closed 1h",
+		"  ◌ alpha closed 2h",
 		"  ◌ start the old run",
-		"▌› ◌ alpha closed 4h",
+		"  ◌ alpha closed 4h",
 		"  ◌ alpha closed 5h",
 		"  ◌ alpha closed 6h",
-		"  ⋯ − hide 3 older closed",
+		"  ⋯ − hide 6 closed",
 	]);
 	// Space on the toggle folds them again.
-	press(view, "j", "j", "j", KEY.space);
-	assert.ok(names().some((l) => l.startsWith("▌› ⋯ +3 closed")), names().join("\n"));
+	selectLine(view, "− hide 6 closed");
+	press(view, KEY.space);
+	assert.ok(names().some((l) => l.startsWith("▌› ⋯ +6 closed")), names().join("\n"));
 	// Space on the folded closed-only repo opens it.
 	selectLine(view, "delta (2 closed)");
 	press(view, KEY.space);
 	lines = names();
-	assert.deepEqual(lines.slice(-3).map((l) => l.slice(0, 26).trimEnd()), ["▌›▾ delta (2 closed)  /w/d", "  ◌ delta one", "  ◌ delta two"]);
+	assert.deepEqual(lines.slice(-2).map((l) => l.slice(0, 26).trimEnd()), ["▌›▾ delta (2 closed)  /w/d", "  ⋯ +2 closed"]);
 	press(view, KEY.space);
 	// A search shows every match, folded or not; Enter resumes it into the deck.
 	press(view, "/", "c", "l", "o", "s", "e", "d", " ", "6", "h");
@@ -645,59 +646,15 @@ test("closed sessions: under their repo after its live rows, the newest 3 then `
 	press(view, KEY.esc, KEY.esc);
 	view.selectSession("alpha-6");
 	assert.ok(names().some((l) => l.startsWith("▌› ◌ alpha closed 6h")), names().join("\n"));
+	// r folds unfolded closed rows and closed-only repos back to concise.
+	press(view, "r");
+	assert.ok(names().some((l) => l.includes("+6 closed")), names().join("\n"));
+	assert.ok(!names().some((l) => l.includes("alpha closed 6h")), names().join("\n"));
 	// a on a closed-only repo opens a new session there.
 	selectLine(view, "delta (2 closed)");
 	press(view, "a");
 	await clock.advance(50);
 	assert.deepEqual(of("open").at(-1)![1], { cwd: "/w/delta", focus: true });
-});
-
-test("c toggles concise mode: all closed sessions fold into `+# closed` under each repo", { skip }, () => {
-	const H = 3600_000;
-	const closed = (id: string, name: string, repo: string, ageH: number): Row => ({ id, file: `/s/${id}.jsonl`, name, unnamed: false, cwd: repo, repo, state: "closed", at: fx.now - ageH * H, counts: { working: 0, waiting: 0, done: 0, error: 0 } });
-	const extra = [1, 2].map((h) => closed(`alpha-${h}`, `alpha closed ${h}h`, fx.repos.alpha, h));
-	class Source extends dv.DeckSource {
-		override rows() {
-			return [...super.rows(), ...extra];
-		}
-	}
-	const { view } = makeView({ source: new Source(fx.env), height: 30 });
-	const names = () => screen(view, 72).filter((l) => l && !/^( j\/k|[╭│╰])/.test(l)).slice(0, -1);
-
-	// Default: alpha shows its 2 live rows + 3 closed rows (no `+N closed`).
-	let lines = names();
-	const alpha0 = lines.indexOf(` ▾ alpha (2, 3 closed)  ${fx.repos.alpha}`);
-	assert.ok(alpha0 >= 0, lines.join("\n"));
-	assert.deepEqual(lines.slice(alpha0 + 1, alpha0 + 6).map((l) => l.slice(0, 26).trimEnd()), [
-		"  ◐ ckpt restart",
-		"  ● physicsnemo sweep",
-		"  ◌ alpha closed 1h",
-		"  ◌ alpha closed 2h",
-		"  ◌ start the old run",
-	]);
-
-	// Press c: all 3 closed rows fold into `+3 closed`, and `[concise]` badge shows.
-	press(view, "c");
-	assert.equal(view.concise, true);
-	lines = names();
-	const alpha1 = lines.indexOf(` ▾ alpha (2, 3 closed)  ${fx.repos.alpha}`);
-	assert.deepEqual(lines.slice(alpha1 + 1, alpha1 + 4).map((l) => l.slice(0, 26).trimEnd()), [
-		"  ◐ ckpt restart",
-		"  ● physicsnemo sweep",
-		"  ⋯ +3 closed",
-	]);
-	assert.ok(screen(view, 72).some((l) => l.includes("[concise]")));
-
-	// Space on `+3 closed` unfolds them on demand, and pressing c again leaves concise mode.
-	selectLine(view, "+3 closed");
-	assert.match(screen(view, 72)[25]!, /^ 3 closed sessions in alpha · ⏎\/␣ show them$/);
-	press(view, KEY.space);
-	assert.ok(names().some((l) => l.includes("− hide 3 closed")));
-
-	press(view, "c");
-	assert.equal(view.concise, false);
-	assert.ok(!screen(view, 72).some((l) => l.includes("[concise]")));
-	assert.ok(!names().some((l) => l.includes("+3 closed")));
 });
 
 test("expanded subagents: unfinished ones first, then completed/stopped/failed; each most recently updated first", { skip }, () => {
@@ -935,7 +892,7 @@ test("deck-pager: the active branch; thinking folded, tool output cut, custom st
 
 test("C-l on a subagent row reads its transcript (Enter in it: its main); deck and outside rows keep C-l = Enter", { skip }, async () => {
 	const { view, clock, of, lessExits } = makeView({ height: 30 });
-	selectLine(view, "start the old run");
+	view.selectSession(IDS.old);
 	press(view, KEY.space);
 	selectLine(view, "/runner");
 	await clock.advance(50);

@@ -14,8 +14,8 @@
  * completion and suggestions in the list's lower part (git repos not in the deck first); Enter opens
  * a new session there.
  * Groups: one per repo (deck sessions, crashed ones,
- * sessions running outside tmux, other hosts' greyed, then that repo's closed sessions: grey, ◌, the
- * newest CLOSED_SHOWN, the rest behind a `+N closed` row), then `outside (your tmux)` (pis started
+ * sessions running outside tmux, other hosts' greyed, then that repo's closed sessions behind a
+ * `+N closed` row), then `outside (your tmux)` (pis started
  * by hand in the user's tmux), then repos with only closed sessions (folded until opened). A search
  * shows every match, folded or not. Glyph, name and detail take their state's color (sessions-view
  * TONE_COLOR: active blue, working purple, done green, needs input orange, error red, closed grey).
@@ -157,8 +157,8 @@ export const RESCAN_MS = 60_000;
 /** An outside session's capture-pane is taken at most this often. */
 export const CAPTURE_MIN_MS = 1000;
 const MESSAGE_MS = 4000;
-/** Closed sessions shown per repo; older ones fold behind a `+N closed` row (a search shows all). */
-export const CLOSED_SHOWN = 3;
+/** Closed sessions shown inline per repo; 0 keeps the view concise (`+N closed` folds all of them; a search shows all). */
+export const CLOSED_SHOWN = 0;
 
 // ---------------------------------------------------------------- rows from status files + the index
 
@@ -454,9 +454,8 @@ const HELP_LINES = [
 	"  a                 new session in the row's repo",
 	"  A                 new session in a directory (path prompt: Tab completes,",
 	"                    Enter opens, Esc cancels)",
-	"  r                 refresh: reload sessions and sort the list again (rows",
-	"                    otherwise keep their place; new sessions go last)",
-	"  c                 concise: fold all closed sessions into +# closed",
+	"  r                 refresh: reload sessions, sort again, and fold closed",
+	"                    sessions back into +# closed",
 	"  d                 kill: y/⏎/d kill · s kill + scancel Slurm · n/Esc no",
 	"  i  /              search (INSERT)    Esc  clear the search",
 	"  ! @ # &   0       only working / waiting / idle / error;  all",
@@ -557,7 +556,6 @@ export class DeckView implements Component {
 	private pathSel = -1;
 	private pathCache: { text: string; list: { name: string; git: boolean }[] } | undefined;
 	statusFilter: StatusFilter | undefined;
-	concise = false;
 	private items: Item[] = [];
 	private selected = 0;
 	private selectedKey: string | undefined;
@@ -745,7 +743,7 @@ export class DeckView implements Component {
 		return q.split(/\s+/).every((t) => hay.includes(t) || subsequence(t, name) || subsequence(t, label));
 	}
 
-	/** `r`: reload statuses and sessions from disk and sort everything again (the selection stays on its row). */
+	/** `r`: reload statuses and sessions from disk, sort again, and fold closed sessions back into `+# closed`. */
 	resort(): void {
 		try {
 			this.opts.source.reload?.();
@@ -753,6 +751,8 @@ export class DeckView implements Component {
 			this.flash(`pi-fleet: ${(error as Error).message}`);
 		}
 		this.order = undefined;
+		this.allClosed.clear();
+		this.opened.clear();
 		this.refresh();
 	}
 
@@ -830,7 +830,7 @@ export class DeckView implements Component {
 			return known?.live ? known.rank : 1e9 + i;
 		};
 		/** Shown in the live part: running now, or live when the order was fixed (it stays until `r`). */
-		const inLive = (r: SessionRow) => !isClosed(r) || (!this.concise && !!order?.rows.get(r.id)?.live);
+		const inLive = (r: SessionRow) => !isClosed(r) || !!order?.rows.get(r.id)?.live;
 		const items: Item[] = [];
 		const pushRow = (row: SessionRow) => {
 			const expanded = this.expanded.has(row.id);
@@ -854,11 +854,10 @@ export class DeckView implements Component {
 			items.push({ kind: "group", key, group, collapsed, special, live: live.filter((r) => !isClosed(r)).length, closed: group.rows.filter(isClosed).length });
 			if (collapsed) continue;
 			for (const row of live) pushRow(row);
-			const closedShown = this.concise ? 0 : CLOSED_SHOWN;
-			const folds = !searching && closed.length > closedShown;
+			const folds = !searching && closed.length > CLOSED_SHOWN;
 			const open = !folds || this.allClosed.has(key);
-			for (const row of open ? closed : closed.slice(0, closedShown)) pushRow(row);
-			if (folds) items.push({ kind: "more", key: `c:${key}`, groupKey: key, group, hidden: closed.slice(closedShown), open });
+			for (const row of open ? closed : closed.slice(0, CLOSED_SHOWN)) pushRow(row);
+			if (folds) items.push({ kind: "more", key: `c:${key}`, groupKey: key, group, hidden: closed.slice(CLOSED_SHOWN), open });
 		}
 		this.items = items;
 		let index = this.selectedKey ? items.findIndex((i) => i.key === this.selectedKey) : -1;
@@ -1338,12 +1337,6 @@ export class DeckView implements Component {
 				this.resort();
 				this.scheduleApply();
 				return;
-			case "c":
-				this.concise = !this.concise;
-				if (this.concise) this.allClosed.clear();
-				this.rebuild();
-				this.scheduleApply();
-				return;
 			case "i":
 			case "/":
 				this.mode = "insert";
@@ -1746,8 +1739,7 @@ export class DeckView implements Component {
 		const top = topFill >= 1 ? `${line("╭─")}${badge}${line("─".repeat(topFill))}${count}${line("─╮")}` : `${line("╭")}${fit(badge, inner)}${line("─".repeat(Math.max(0, inner - visibleWidth(fit(badge, inner)))))}${line("╮")}`;
 		// │ ⌕ query▏ [filter] │
 		const cursor = insert ? style.fg("accent", "▏") : "";
-		const tags = [this.statusFilter, this.concise ? "concise" : undefined].filter(Boolean);
-		const filter = tags.length ? ` ${style.fg("accent", tags.map((t) => `[${t}]`).join(" "))}` : "";
+		const filter = this.statusFilter ? ` ${style.fg("accent", `[${this.statusFilter}]`)}` : "";
 		const query = path
 			? fit(` ${style.fg("accent", "▸")} ${style.fg("text", oneLine(this.pathText))}${cursor}`, inner)
 			: fit(` ${style.fg(insert ? "accent" : "muted", "⌕")} ${style.fg("text", oneLine(this.query))}${cursor}${filter}`, inner);
@@ -1787,7 +1779,7 @@ export class DeckView implements Component {
 				? ["type a directory", "Tab complete", "⏎ new session", "C-n/C-p pick", "Esc cancel"]
 				: this.mode === "insert"
 				? ["type to search", "⏎ open", "C-n/C-p move", "Esc normal"]
-				: ["j/k move", ...this.openHints(), "a new", "d kill", "i / search", "? help", "C-c detach", "A new in…", this.concise ? "c full" : "c concise", "r refresh", "C-d kill all", "␣ subagents"];
+				: ["j/k move", ...this.openHints(), "a new", "d kill", "i / search", "? help", "C-c detach", "A new in…", "r refresh", "C-d kill all", "␣ subagents"];
 		// As many hints as fit, in order (detach before the rarer ones).
 		let hint = "";
 		for (const c of chunks) {
@@ -1824,7 +1816,7 @@ export class DeckView implements Component {
 		const now = this.now();
 		if (item.kind === "more") {
 			const n = item.hidden.length;
-			const what = `${n} ${this.concise ? "" : "older "}closed session${n === 1 ? "" : "s"} in ${oneLine(item.group.label)}`;
+			const what = `${n} closed session${n === 1 ? "" : "s"} in ${oneLine(item.group.label)}`;
 			return fit(` ${what}${sep}${style.fg("dim", item.open ? "⏎/␣ hide them" : "⏎/␣ show them")}`, width);
 		}
 		if (item.kind === "group") {
@@ -1904,7 +1896,7 @@ export class DeckView implements Component {
 		if (item.kind === "note") return fit(`       ${style.fg("dim", item.text)}`, width);
 		if (item.kind === "more") {
 			const n = item.hidden.length;
-			const text = item.open ? `− hide ${n}${this.concise ? "" : " older"} closed` : `+${n} closed`;
+			const text = item.open ? `− hide ${n} closed` : `+${n} closed`;
 			return fit(`${marker} ${style.fg("dim", "⋯")} ${selected ? style.bold(style.fg("dim", text)) : style.fg("dim", text)}`, width);
 		}
 		const row = item.row;
