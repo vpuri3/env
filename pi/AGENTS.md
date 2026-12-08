@@ -166,6 +166,11 @@ fan out what doesn't split.
   alerts DIR`, `sjob pool status DIR`, `--ack`), and never spawn a subagent to poll or babysit a
   running pool. Use `slurm-operator` only for bounded (< 15 min) noisy compute-node tasks
   (installs, cache builds, microbenchmarks, slow/multi-GPU `pytest`).
+- **No sparse whole-node tail allocations:** Never hold a whole 8-GPU node with most GPUs idle
+  (e.g., 1–3 busy / 5–7 idle). Cap a whole-node pool's `MAX_NODES` to avoid spawning a sparsely
+  filled tail node when existing nodes have free or soon-free slots; when a sweep's final tail has
+  `K <= 4` remaining runs and no whole-node slots, release the sparse 8-GPU node and finish the
+  tail on a fractional `SJOB_ALLOC_ARGS="--gpus=K"` allocation (or pool) instead.
 
 ### Fast GPU kernel-dev workflow (Triton / CUDA / performance tuning)
 
