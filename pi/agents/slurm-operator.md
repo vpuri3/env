@@ -5,7 +5,7 @@ description: "Short-lived compute-node runner for bounded (< 15 min) noisy Slurm
 # slurm-operator is strictly a bounded compute-node runner for noisy one-off jobs.
 thinkingLevel: low
 models:
-  - anthropic/claude-sonnet-4-6
+  - anthropic/claude-sonnet-5-5
 color: warning
 tools:
   allow:
