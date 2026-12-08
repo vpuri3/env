@@ -73,6 +73,8 @@ function setup(opts: { fleet?: boolean } = {}) {
 		},
 		// pi-tui's mouse-selection pass; vim-mode draws its cursor and selection after it.
 		applySelection: (screen: string[]) => screen,
+		// AltScreenTUI's viewport input handler; vim-mode wraps it to observe FOCUS_IN / FOCUS_OUT.
+		handleViewportInput: () => ({ consume: true }),
 	};
 	const theme = { borderColor: (s: string) => s, selectList: {} };
 	const editor = factory(tui, theme, new KeybindingsManager());
@@ -332,4 +334,89 @@ test("pi-fleet:vim-mode event switches the editor to normal mode (used when focu
 	assert.equal(editor.mode, "normal");
 	bus.emit(vim.VIM_MODE_EVENT, { mode: "insert" });
 	assert.equal(editor.mode, "insert");
+});
+
+test("terminal focus-out hides both the INSERT prompt cursor and the NORMAL transcript cursor", { skip }, () => {
+	const { editor, feed, tui } = setup();
+	let renders = 0;
+	tui.requestRender = () => { renders++; };
+
+	// Focus the editor so CustomEditor emits FAKE_CURSOR_START in INSERT mode.
+	editor.focused = true;
+	const hasPromptCursor = () => editor.render(80).some((l: string) => l.includes("\x1b_pi:fc\x07"));
+	const hasTranscriptCursor = () => {
+		const screen = Array.from({ length: 10 }, (_, i) => `row ${30 + i} alpha beta gamma`);
+		return tui.applySelection(screen).some((l: string) => l.includes("\x1b[0;7m"));
+	};
+
+	assert.equal(hasPromptCursor(), true);
+	tui.handleViewportInput("\x1b[O");
+	assert.equal(hasPromptCursor(), false);
+	assert.equal(renders, 1);
+	tui.handleViewportInput("\x1b[I");
+	assert.equal(hasPromptCursor(), true);
+	assert.equal(renders, 2);
+
+	// NORMAL mode: transcript cursor hidden on focus-out, restored on focus-in.
+	feed(ESC);
+	assert.equal(editor.mode, "normal");
+	assert.equal(hasPromptCursor(), false);
+	assert.equal(hasTranscriptCursor(), true);
+	tui.handleViewportInput("\x1b[O");
+	assert.equal(hasTranscriptCursor(), false);
+	tui.handleViewportInput("\x1b[I");
+	assert.equal(hasTranscriptCursor(), true);
+});
+
+test("NORMAL-mode cursor stays visible when setMode ran before layout or viewport scrolled past it", { skip }, () => {
+	const { editor, tui, view } = setup();
+	const savedLayout = tui.currentLayout;
+
+	// Case 1: setMode("normal") before layout is populated leaves cursor undefined until render.
+	tui.currentLayout = undefined;
+	editor.setMode("normal");
+	assert.equal(editor.cursor, undefined);
+
+	// First render with a layout initializes the cursor on-screen.
+	tui.currentLayout = savedLayout;
+	const screen = Array.from({ length: 10 }, (_, i) => `row ${30 + i} alpha beta gamma`);
+	const out1 = tui.applySelection(screen);
+	assert.equal(out1.some((l: string) => l.includes("\x1b[0;7m")), true);
+	assert.ok(editor.cursor && editor.cursor.row >= 30 && editor.cursor.row <= 39);
+
+	// Case 2: viewport scrolls away (new agent output or mouse wheel) while in NORMAL mode.
+	view.scrollTop = 5;
+	const screen2 = Array.from({ length: 10 }, (_, i) => `row ${5 + i} alpha beta gamma`);
+	const out2 = tui.applySelection(screen2);
+	assert.equal(out2.some((l: string) => l.includes("\x1b[0;7m")), true);
+	assert.ok(editor.cursor && editor.cursor.row >= 5 && editor.cursor.row <= 14);
+});
+
+test("NORMAL-mode cursor and focus hook survive /reload (fresh module sharing the same TUI)", { skip }, async () => {
+	const { tui } = setup();
+	// Simulate /reload: a brand-new ES module instance of vim-mode.ts sharing the same `tui`.
+	const reloaded: typeof import("../../pi/extensions/vim-mode.ts") = await import(`../../pi/extensions/vim-mode.ts?reload=${Date.now()}`);
+	const bus = createEventBus();
+	const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+	let factory: any;
+	const pi: any = { on: (name: string, fn: any) => (handlers[name] = fn), events: bus, registerCommand: () => {} };
+	const ctx: any = {
+		hasUI: true,
+		isIdle: () => true,
+		hasPendingMessages: () => false,
+		ui: { getEditorComponent: () => undefined, setEditorComponent: (f: any) => (factory = f), notify: () => {} },
+	};
+	reloaded.default(pi);
+	handlers.session_start!({}, ctx);
+	const theme = { borderColor: (s: string) => s, selectList: {} };
+	const editor2 = factory(tui, theme, new KeybindingsManager());
+
+	editor2.setMode("normal");
+	const screen = Array.from({ length: 10 }, (_, i) => `row ${30 + i} alpha beta gamma`);
+	assert.equal(tui.applySelection(screen).some((l: string) => l.includes("\x1b[0;7m")), true);
+
+	tui.handleViewportInput("\x1b[O");
+	assert.equal(tui.applySelection(screen).some((l: string) => l.includes("\x1b[0;7m")), false);
+	tui.handleViewportInput("\x1b[I");
+	assert.equal(tui.applySelection(screen).some((l: string) => l.includes("\x1b[0;7m")), true);
 });

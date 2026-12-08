@@ -58,7 +58,7 @@
  * runs before the editor and would steal them in INSERT mode.
  */
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	isKeyRelease,
@@ -85,11 +85,14 @@ const RESET = "\x1b[0m";
 // pi-tui wraps the prompt's fake cursor in these (tui.js renderFakeCursor).
 const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
 const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
+const FOCUS_IN = "\x1b[I";
+const FOCUS_OUT = "\x1b[O";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 // Shared across editor instances so search-confirm and the render hook can find it.
 let currentEditor: any;
+let focusEventSeen = false;
 // True while the agent is working (set from the extension context in session_start).
 let agentBusy: () => boolean = () => false;
 let hasQueued: () => boolean = () => false;
@@ -172,6 +175,7 @@ function withVim(Base: any) {
 	declare lastCopy: string;
 	declare screen: any;
 	declare cellCache: Map<number, Cell[]>;
+	declare terminalFocused: boolean;
 
 	initVim(tui: any): void {
 		this.mode = "insert";
@@ -188,7 +192,15 @@ function withVim(Base: any) {
 		this.lastCopy = currentEditor?.lastCopy ?? "";
 		this.screen = tui;
 		this.cellCache = new Map();
+		this.terminalFocused = currentEditor?.terminalFocused ?? tui?.__vimCurrentEditor?.terminalFocused ?? true;
 		currentEditor = this;
+		if (tui) tui.__vimCurrentEditor = this;
+	}
+
+	setTerminalFocused(focused: boolean): void {
+		if (this.terminalFocused === focused) return;
+		this.terminalFocused = focused;
+		this.screen?.requestRender?.();
 	}
 
 	// ---- transcript geometry ----
@@ -687,8 +699,11 @@ function withVim(Base: any) {
 		installCopyLayer(this.screen);
 		let lines = super.render(width);
 		if (lines.length === 0) return lines;
-		// One cursor at a time: hide the prompt's block cursor while the transcript has it.
-		if (this.mode === "normal") lines = lines.map((l) => l.split(FAKE_CURSOR_START).join("").split(FAKE_CURSOR_END).join(""));
+		// One cursor at a time: hide the prompt's block cursor while the transcript has it,
+		// or while this pane/terminal is unfocused (e.g. browsing the deck session picker).
+		if (this.mode === "normal" || !this.terminalFocused) {
+			lines = lines.map((l) => l.split(FAKE_CURSOR_START).join("").split(FAKE_CURSOR_END).join(""));
+		}
 		let label = " INSERT ";
 		if (this.mode === "normal") {
 			label = this.leader !== undefined ? ` ␣${this.leader}… ` : !this.anchor ? " NORMAL " : this.lineSelect ? " V-LINE " : " VISUAL ";
@@ -767,11 +782,32 @@ function drawCopyLayer(tui: any, screen: string[], layout: any): string[] {
 		const seg = search?.matches?.[search.selectedIndex]?.segments?.[0];
 		if (seg) ed.cursor = { row: seg.row, col: seg.startCol ?? 0 };
 	}
-	if (!ed.cursor) return screen;
 
+	const total = box.scrollContentLines.length;
+	if (total === 0) return screen;
 	const top = view.scrollTop;
 	const firstRow = Math.max(0, box.rect.y, box.clip.y);
 	const lastRow = Math.min(screen.length - 1, box.rect.y + box.rect.height - 1, box.clip.y + box.clip.height - 1);
+	if (lastRow < firstRow) return screen;
+	const minVisRow = top + firstRow - box.rect.y;
+	const maxVisRow = Math.min(total - 1, top + lastRow - box.rect.y);
+	if (maxVisRow < minVisRow) return screen;
+
+	// If setMode("normal") ran before layout was ready, or new output / wheel scrolling pushed
+	// the cursor off-screen, pull it back into the visible viewport so it never disappears.
+	if (!ed.cursor) {
+		let row = maxVisRow;
+		while (row > minVisRow && textWidth(toCells(box.scrollContentLines[row] ?? "")) === 0) row--;
+		ed.cursor = { row, col: 0 };
+		ed.wantCol = 0;
+	} else if (!ed.anchor && (ed.cursor.row < minVisRow || ed.cursor.row > maxVisRow)) {
+		const row = Math.max(minVisRow, Math.min(maxVisRow, ed.cursor.row));
+		const cells = toCells(box.scrollContentLines[row] ?? "");
+		const hit = cells.find((c) => ed.wantCol < c.end);
+		const col = cells.length === 0 ? 0 : hit ? hit.start : cells[cells.length - 1]!.start;
+		ed.cursor = { row, col };
+	}
+
 	const maxCol = Math.min(box.rect.width, box.clip.x + box.clip.width - box.rect.x);
 	const out = [...screen];
 	for (let y = firstRow; y <= lastRow; y++) {
@@ -782,11 +818,12 @@ function drawCopyLayer(tui: any, screen: string[], layout: any): string[] {
 		if (cols && cols[1] > cols[0]) {
 			line = paintCells(line, box.rect.x + cols[0], box.rect.x + Math.min(maxCol, cols[1]), SELECTION);
 		}
-		if (row === ed.cursor.row && ed.cursor.col < maxCol) {
+		if (ed.terminalFocused && row === ed.cursor.row && maxCol > 0) {
 			const cells = toCells(box.scrollContentLines[row] ?? "");
-			const cell = cells.find((x) => ed.cursor!.col < x.end);
-			const w = cell ? cell.end - cell.start : 1;
-			line = paintCells(line, box.rect.x + ed.cursor.col, box.rect.x + ed.cursor.col + w, CURSOR);
+			const col = Math.min(ed.cursor.col, maxCol - 1);
+			const cell = cells.find((x) => col < x.end);
+			const w = cell ? Math.min(cell.end - cell.start, maxCol - col) : 1;
+			line = paintCells(line, box.rect.x + col, box.rect.x + col + Math.max(1, w), CURSOR);
 		}
 		out[y] = line;
 	}
@@ -794,18 +831,48 @@ function drawCopyLayer(tui: any, screen: string[], layout: any): string[] {
 }
 
 // Runs right after pi's own (mouse) selection highlight, before flashes are composited.
+// Stored on `tui` so `/reload` (a fresh module instance sharing the same TUI) updates the active
+// handler instead of leaving `tui.applySelection` bound to the previous module's stale closure.
 function installCopyLayer(tui: any): void {
-	if (!tui || tui.__vimCopyLayer || typeof tui.applySelection !== "function") return;
+	if (!tui || typeof tui.applySelection !== "function") return;
+	tui.__vimDrawCopyLayer = drawCopyLayer;
+	if (tui.__vimCopyLayerV2) return;
 	const original = tui.applySelection;
 	tui.applySelection = function (this: any, screen: string[], layout?: any) {
 		const result = original.call(this, screen, layout);
 		try {
-			return drawCopyLayer(this, result, layout ?? this.currentLayout);
+			return tui.__vimDrawCopyLayer(this, result, layout ?? this.currentLayout);
 		} catch {
 			return result;
 		}
 	};
 	tui.__vimCopyLayer = true;
+	tui.__vimCopyLayerV2 = true;
+}
+
+// Track terminal/pane focus (\x1b[I / \x1b[O) so both cursors disappear when another pane (e.g.
+// the deck session picker) is active. AltScreenTUI's handleViewportInput consumes focus events
+// before later inputListeners see them, so wrap it when present.
+function installFocusHook(tui: any): void {
+	if (!tui) return;
+	tui.__vimOnFocus = (data: string) => {
+		if (data !== FOCUS_IN && data !== FOCUS_OUT) return false;
+		focusEventSeen = true;
+		currentEditor?.setTerminalFocused(data === FOCUS_IN);
+		return true;
+	};
+	if (tui.__vimFocusHookV2) return;
+	if (typeof tui.handleViewportInput === "function") {
+		const original = tui.handleViewportInput;
+		tui.handleViewportInput = function (this: any, data: string) {
+			tui.__vimOnFocus?.(data);
+			return original.call(this, data);
+		};
+	} else if (typeof tui.addInputListener === "function") {
+		tui.addInputListener((data: string) => (tui.__vimOnFocus?.(data) ? { consume: true } : undefined));
+	}
+	tui.__vimFocusHook = true;
+	tui.__vimFocusHookV2 = true;
 }
 
 function setSearchHighlight(tui: any): void {
@@ -880,6 +947,7 @@ export default function (pi: ExtensionAPI) {
 			const editor = vimify(base ? base(tui, theme, keybindings) : new CustomEditor(tui, theme, keybindings), tui);
 			setSearchHighlight(tui);
 			installCopyLayer(tui);
+			installFocusHook(tui);
 
 			// Enter inside the search box: confirm, keep highlights, return focus to NORMAL mode
 			// with the cursor on the match. Registered after pi's transcript listener; works
@@ -891,7 +959,7 @@ export default function (pi: ExtensionAPI) {
 					if (!search?.overlay?.isFocused?.()) return undefined;
 					if (!matchesKey(data, "enter")) return undefined;
 					if (isKeyRelease(data)) return { consume: true };
-					const ed = currentEditor;
+					const ed = tui.__vimCurrentEditor;
 					if (ed?.searchDir === -1) tui.navigateSearch(-1); // ? : first match above
 					search.overlay.unfocus({ target: ed ?? null });
 					if (ed) {
@@ -904,5 +972,19 @@ export default function (pi: ExtensionAPI) {
 			}
 			return editor;
 		});
+		// A pi spawned in the deck's pool starts unfocused and tmux does not emit FOCUS_OUT until
+		// it has been focused once; query the initial pane focus state when inside tmux.
+		const pane = process.env.TMUX && process.env.TMUX_PANE;
+		if (pane) {
+			execFile(
+				"tmux",
+				["display-message", "-p", "-t", pane, "#{&&:#{session_attached},#{&&:#{window_active},#{pane_active}}}"],
+				{ timeout: 2000 },
+				(err, stdout) => {
+					if (err || focusEventSeen) return;
+					if (stdout.trim() === "0") currentEditor?.setTerminalFocused(false);
+				},
+			);
+		}
 	});
 }
