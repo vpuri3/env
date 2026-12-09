@@ -10,6 +10,7 @@ Canonical style guide derived from the FLARE (arXiv:2508.12594) and FLARE++ (arX
 ## Voice and Tone
 - **Person & tense:** First-person plural ("we"), active voice, present tense for method/results/claims.
 - **Clarity & density:** Crisp, technical, peer-to-peer prose (15–30 words per sentence). Avoid filler, hype, and textbook preamble.
+- **No em dashes (hard rule):** Never use em dashes (`---` or `—`) anywhere in prose; use commas, colons, parentheses, or separate sentences instead.
 - **Explain trends, not table/figure numbers (critical):** Never recite or dump exact numbers from adjacent tables or figures into the surrounding prose—it inundates the reader and is counterproductive. Prose around every table and figure must clarify the **trend**, its **meaning**, the **physical or mathematical reasons**, and its **consequences** (cite at most one anchor ratio or headline quantity when genuinely needed for an argument).
 - **Scoped claims:** State the exact scope of every comparison ("isolates the token mixer in a shared residual backbone", "lowest errors among the efficient models compared"). Concede losses and limitations plainly. Never invent, interpolate, or silently reconcile numbers.
 - **Emphasis:** Use `\emph{}` sparingly (primarily when coining a key term). Reserve `\textbf{}` for contribution bullet lead-ins, table headers, best-result entries, and figure caption titles.
@@ -17,12 +18,12 @@ Canonical style guide derived from the FLARE (arXiv:2508.12594) and FLARE++ (arX
 - **Tone calibration:** Check the project's `NOTES.md` for whether tone is finalized or TBD (e.g., between FLARE's more assertive framing and FLARE++'s more restrained voice).
 
 ## Section Architecture
-1. **Abstract (~160–220 words):** Problem → prior family's structural limitation → "We introduce X" → core mechanism in 1–2 sentences → what is preserved (linear complexity, scalability) → headline empirical results (ranges/dominance).
+1. **Abstract (~140–175 words, TMI-free):** Problem → prior family's structural limitation → "We introduce X" → core mechanism in 1–2 sentences → what is preserved (linear complexity, scalability) → headline empirical results. Keep abstracts TMI-free: omit hyperparameter values (like specific $M, r$), raw diminishing-returns numbers, and exhaustive dataset lists in the abstract; state the problem, structural insight, method, and headline outcome cleanly.
 2. **Introduction (heavy lifting, ~1–1.5 pages):**
    - Contextualize the problem and the landscape of competing neural PDE surrogates.
-   - Motivate the quadratic-cost bottleneck and the latent-routing family ($M \ll N$).
+   - Motivate the quadratic-cost bottleneck and the latent-routing family.
    - Pinpoint the structural flaw of prior latent models.
-   - Present the key idea clearly and intuitively, with a clean equation or diagram reference.
+   - **Minimal math in the introduction:** Explain limitations and the proposed mechanism in clear, compelling prose with next to no equations or symbol clutter (save formal equations for Method and Analysis), paired with a clean diagram reference.
    - Summarize headline results and close with 3–4 `\item` contribution bullets (`\textbf{Short noun phrase.} 1--2 sentences.`).
 3. **Related Work (concise, to the point):**
    - Organized as tight topic bullets or short `\paragraph{}` blocks, each ending with a single sentence positioning our method.
