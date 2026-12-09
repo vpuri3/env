@@ -9,7 +9,8 @@ Canonical style guide derived from the FLARE (arXiv:2508.12594) and FLARE++ (arX
 
 ## Voice and Tone
 - **Person & tense:** First-person plural ("we"), active voice, present tense for method/results/claims.
-- **Clarity & density:** Crisp, technical, peer-to-peer prose (15–30 words per sentence). Avoid filler, hype, and textbook preamble. Do not pack too many raw numbers into a single sentence—let tables and figures carry the dense grids while prose states ranges, averages, and takeaways (e.g., "$12$--$45\%$ ($25\%$ on average)", "$1.1$--$1.2\times$").
+- **Clarity & density:** Crisp, technical, peer-to-peer prose (15–30 words per sentence). Avoid filler, hype, and textbook preamble.
+- **Explain trends, not table/figure numbers (critical):** Never recite or dump exact numbers from adjacent tables or figures into the surrounding prose—it inundates the reader and is counterproductive. Prose around every table and figure must clarify the **trend**, its **meaning**, the **physical or mathematical reasons**, and its **consequences** (cite at most one anchor ratio or headline quantity when genuinely needed for an argument).
 - **Scoped claims:** State the exact scope of every comparison ("isolates the token mixer in a shared residual backbone", "lowest errors among the efficient models compared"). Concede losses and limitations plainly. Never invent, interpolate, or silently reconcile numbers.
 - **Emphasis:** Use `\emph{}` sparingly (primarily when coining a key term). Reserve `\textbf{}` for contribution bullet lead-ins, table headers, best-result entries, and figure caption titles.
 - **Terminology:** Introduce coined terms explicitly in the introduction and use them consistently throughout. Use "full self-attention" (not "vanilla attention") in prose.
@@ -35,15 +36,16 @@ Canonical style guide derived from the FLARE (arXiv:2508.12594) and FLARE++ (arX
    - Do not merely propose an architecture—explain the mechanism deeply (algebraic decompositions, rank/spectral properties, regression/operator interpretations).
    - Pair theory with empirical diagnostics on trained models (eigenspectrum, rank decay, mixing-matrix structure) to show *why* the method works.
 6. **Experiments (~2–3 pages):**
-   - State the experimental protocol (datasets, metrics, shared backbone, training recipe, timing harness) before presenting numbers.
-   - Comparable-setting main results table (shared backbone isolating the token mixer).
+   - **Equi-backbone framing:** Open by explicitly stating that comparisons are **equi-backbone**—all models share the identical residual transformer backbone (fixed channel width $C$, heads $H$, depth $B$, norms, feed-forward blocks, and input/output projections) and differ *only* in the token-mixing layer, isolating the mixer's contribution. State fixed backbone constants ($C$, $H$) once cleanly in the setup prose rather than repeating them in every paragraph and caption.
+   - **No training boilerplate in the main body (FLARE++ pattern):** Do not inundate the main text or captions with training details (epochs, optimizer hyperparameters, learning-rate schedules, weight decay, EMA, batch size, etc.). Place all shared and per-dataset training and architecture settings in compact **Appendix hyperparameter tables** (mirroring FLARE++'s `tab:config_shared` and `tab:config_dataset`).
+   - **Main results table hygiene:** Keep one concise row per proposed method (reporting its best configuration or headline canonical result) in the comparable-setting main results table; defer hyperparameter selection (e.g., latent count $M$ and rank $r$) to an Appendix subsection with dedicated diagnostic plots/tables.
    - Pareto / scaling plots: **GPU-hours vs. test relative $L^2$ error** sweeping depth $B$ (e.g., $B \in \{2, \dots, 16\}$) at fixed $C, H, M$ (the fairest comparison across architectures).
    - Ablations & scalability: component ladder (e.g., `FLARE -> +QK-Norm -> FLARE 3`), design ablations, and large-$N$ (up to 1M–2M points) step time and memory benchmarks comparing fused and unfused implementations.
 7. **Conclusion (1 paragraph):** Tight synthesis of the mechanism, main empirical takeaway, and scope/limitations. Followed by venue-required statements (Impact Statement, GenAI disclosure).
 8. **Appendices (structured like FLARE++):**
    - **A:** Implementation & fused kernels (including fair-baseline optimizations such as chunked SDPA, kernel structure, precision, memory, step times).
-   - **B:** Extended analysis, full proofs, mixing-matrix/region diagnostics, and extended ablations.
-   - **C:** Datasets, protocols, hyperparameters, and baseline reproducibility notes.
+   - **B:** Extended analysis, full proofs, mixing-matrix/region diagnostics, hyperparameter selection (e.g., $M$ and $r$), and extended ablations.
+   - **C:** Datasets, protocols, compact shared and per-dataset hyperparameter tables (`tab:config_shared`, `tab:config_dataset`), and baseline reproducibility notes.
    - **D:** Extended results (full sweeps, secondary metrics, seed variance, kernel reproduction checks).
    - **E:** Qualitative field visualizations and rendering conventions.
 
@@ -51,6 +53,7 @@ Canonical style guide derived from the FLARE (arXiv:2508.12594) and FLARE++ (arX
 - **Symbols:** $N$ tokens/points, $M \ll N$ latents, $C$ width, $H$ heads, $D = C/H$ head dimension, $B$ blocks, $r$ rank. Input $X \in \mathbb{R}^{N \times C}$; per-head $Q_h, K_h, V_h$; routing softmaxes $W_{\mathrm{enc}}, W_{\mathrm{dec}}$ and $P = W_{\mathrm{dec}} W_{\mathrm{enc}}$ (or $W_{\mathrm{eff}}$); $\operatorname{SDPA}(Q,K,V)$; complexity $\mathcal{O}(\cdot)$.
 - **Typesetting:** Use `\operatorname{softmax}`, `^\top`, `\mathcal{O}`, `\mathbb{R}`, and `\RelLtwo` (reported in `%` in tables/text, e.g., `$4.95\%$`). Use `\autoref{...}` for sections/figures/tables/appendices and `\citep{...}` / `\citet{...}` for citations.
 - **One sentence per line** in every `.tex` file to keep git diffs clean and reviewable. Put equations, figures, tables, and environments on their own lines with blank lines around them.
-- **Tables:** `booktabs` (`\toprule`, `\midrule`, `\bottomrule`), **bold** for best, `\underline{}` for second-best. Include `% Source: ...` provenance comments above data tables. Mark unrun/provisional cells explicitly with `% TODO(...)` or `\text{--}` (never fabricate numbers).
-- **Captions:** Start with `\textbf{Short title.}` followed by 2–4 sentences: what is shown, exact setting, and the primary takeaway.
+- **Tables:** `booktabs` (`\toprule`, `\midrule`, `\bottomrule`), **bold** for best, `\underline{}` for second-best. Include `% Source: ...` provenance comments above data tables. Mark unrun/provisional cells explicitly with `% TODO(...)` or `\text{--}` (never fabricate numbers). In main results tables, keep one concise row per proposed method (best/canonical configuration) and move hyperparameter sweeps to the appendix.
+- **Figures:** Keep figures tight and space-efficient with zero wasted whitespace; show only panels where the visual trend is clear and informative, moving secondary or noisy breakdowns to the appendix.
+- **Captions:** Start with `\textbf{Short title.}` followed by 1–2 concise sentences stating what is plotted and the primary visual takeaway—never re-narrate every curve or repeat training boilerplate.
 - **Verification:** Compile with `latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex`, then check `main.log` for undefined references, multiply defined labels, overfull boxes, and LaTeX/natbib warnings.
