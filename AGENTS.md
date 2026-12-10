@@ -18,6 +18,7 @@ in untracked files on each machine:
 | `~/.config/env/cluster.md` | per-cluster Slurm preferences and `SJOB_*` export block (skills `cluster-onboarding`, `slurm-preflight`) |
 | `~/.config/env/slurm.sh` | optional `SJOB_*` defaults for `bin/sjob` (account, partitions); project repos may set these instead |
 | `~/.config/env/gh_token` | optional GitHub token (mode 600) that bootstrap's `install-gh` step logs `gh` in with; `env-deploy` writes it from the laptop's `gh auth token` |
+| `~/.config/env/glab_tokens` | optional GitLab tokens (mode 600, `<host>\t<token>` per line) that bootstrap's `install-glab` step logs `glab` in with; `env-deploy` writes it from the laptop's `glab` config/keyring |
 | `~/.config/env/forward_files` | optional list of private paths (relative to `$HOME`, one per line) that `env-deploy` forwards to clusters (mode 600) alongside `~/.pi/agent/models.json` |
 
 Check `git diff --cached` for such strings before every commit. Examples in
@@ -29,7 +30,7 @@ docs and skills use placeholders (`mycluster`, `/project/me`).
 | --- | --- |
 | `bootstrap.sh` | sets up a machine; re-runnable |
 | `shellrc`, `vars.sh`, `aliases.sh` | shell startup (bash + zsh); `aliases.sh` is interactive-only |
-| `bin/` | small scripts on `PATH`; `env-deploy` sets up clusters from the laptop (and forwards the laptop's gh token); `sjob` drives Slurm (site values only via `SJOB_*` env / `~/.config/env/slurm.sh`); `render` / `render-watch` open cluster images and PDFs in Preview on macOS; `bin/gh` is the GitHub CLI binary installed by bootstrap's `install-gh` step (gitignored, never commit it) |
+| `bin/` | small scripts on `PATH`; `env-deploy` sets up clusters from the laptop (and forwards the laptop's gh/glab tokens); `sjob` drives Slurm (site values only via `SJOB_*` env / `~/.config/env/slurm.sh`); `render` / `render-watch` open cluster images and PDFs in Preview on macOS; `bin/gh` and `bin/glab` are the GitHub/GitLab CLI binaries installed by bootstrap's `install-gh` / `install-glab` steps (gitignored, never commit them) |
 | `nvim/` | Neovim config; `nvconf` (terminal) vs `nvconf_vscode` (vscode-neovim) |
 | `vimrc`, `tmux.conf`, `emacs.conf` | symlinked dotfiles |
 | `vscode_settings.json`, `vscode_keybindings.json` | linked into Cursor and VS Code |

@@ -56,7 +56,7 @@ base_path="/usr/bin:/bin:/usr/sbin:/sbin"
 # (bootstrap and the checks never write a repo file in place), or a copy where cp -l is missing.
 template="$work/env-template"
 mkdir -p "$template"
-(cd "$repo" && tar --exclude=./.git --exclude=./.worktrees --exclude=./worktrees --exclude='.bootstrap-test.*' --exclude=./bin/gh -cf - .) | (cd "$template" && tar -xf -)
+(cd "$repo" && tar --exclude=./.git --exclude=./.worktrees --exclude=./worktrees --exclude='.bootstrap-test.*' --exclude=./bin/gh --exclude=./bin/glab -cf - .) | (cd "$template" && tar -xf -)
 git init -q "$template"
 
 new_home() {
@@ -387,6 +387,40 @@ check "gh token file is private (600)" [ "$mode" = 600 ]
 rm "$home/gh-stub.log"
 check "install-gh re-run succeeds" gh_only
 check "install-gh re-run leaves a stored login alone" is_absent "$home/gh-stub.log"
+
+# install-glab with a stub glab on PATH and GitLab out of reach: no download,
+# and each host's token reaches `glab auth login` on stdin, never on its
+# command line.
+home=$(new_home only-glab)
+mkdir -p "$home/stub" "$home/.config/env"
+cat > "$home/stub/glab" << 'STUB'
+#!/bin/sh
+case "$1" in
+    --version) echo "glab 99.0.0 (stub)" ;;
+    auth)
+        case "$2" in
+            status) [ -f "$HOME/glab-stub.loggedin" ] ;;
+            login) echo "login $*" >> "$HOME/glab-stub.log"; cat > "$HOME/glab-stub.stdin"; touch "$HOME/glab-stub.loggedin" ;;
+        esac ;;
+esac
+STUB
+chmod +x "$home/stub/glab"
+printf 'gitlab.example.com\tdummy-glab-token-456\n' > "$home/.config/env/glab_tokens"
+glab_only() {
+    run_in_home "$home" PATH="$home/stub:$base_path" https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 -- \
+        bash "$home/env/bootstrap.sh" --defaults --only install-glab </dev/null >/dev/null 2>&1
+}
+check "--only install-glab succeeds offline" glab_only
+check "install-glab downloads nothing when glab is on PATH" is_absent "$home/env/bin/glab"
+check "install-glab logs in with the token file on stdin" grep -Fqx dummy-glab-token-456 "$home/glab-stub.stdin"
+check "install-glab keeps the token off the command line" sh -c '! grep -q dummy-glab-token "$1"' _ "$home/glab-stub.log"
+check "install-glab targets the host from glab_tokens" grep -Fq -- "--hostname gitlab.example.com" "$home/glab-stub.log"
+check "install-glab sets the ssh git protocol" grep -Fq -- "--git-protocol ssh" "$home/glab-stub.log"
+mode=$(stat -c %a "$home/.config/env/glab_tokens" 2>/dev/null || stat -f %Lp "$home/.config/env/glab_tokens")
+check "glab token file is private (600)" [ "$mode" = 600 ]
+rm "$home/glab-stub.log"
+check "install-glab re-run succeeds" glab_only
+check "install-glab re-run leaves a stored login alone" is_absent "$home/glab-stub.log"
 
 # render step: installs the launchd plist on Darwin, no-op on Linux.
 home=$(new_home only-render)

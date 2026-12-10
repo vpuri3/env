@@ -51,6 +51,8 @@ values from `~/.config/env/clusters/<cluster>.sh` (private, not in the repo).
 | `local ~/env differs from origin/<branch>` | unpushed or unpulled commits; the cluster gets origin |
 | `== forwarding your gh token to X` | the laptop's `gh auth token` went (over ssh stdin) to the cluster's `~/.config/env/gh_token`, mode 600; bootstrap's `install-gh` step logs gh in with it |
 | `could not forward the gh token` | harmless; log in on the cluster with `gh auth login -h github.com -p ssh -w` |
+| `== forwarding your glab token(s) to X` | the laptop's `glab` host tokens went (over ssh stdin) to the cluster's `~/.config/env/glab_tokens`, mode 600; bootstrap's `install-glab` step logs glab in with them |
+| `could not forward glab tokens` | harmless; log in on the cluster with `glab auth login` |
 | `== forwarding ~/PATH to X` | forwarded `~/.pi/agent/models.json` or an entry from `~/.config/env/forward_files` over ssh stdin, mode 600 |
 | `== bootstrapping ~/env (branch B) on X` | handed over to bootstrap.sh on the cluster |
 

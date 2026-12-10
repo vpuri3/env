@@ -29,7 +29,7 @@ BACKUP_DIR=""
 LEGACY_PY_WD=""
 ONLY_STEPS=""
 ONLY=0
-STEP_NAMES="dotfiles editors git ssh codex pi skills shell macos render install-nvim install-uv install-codex install-claude install-pi install-gh"
+STEP_NAMES="dotfiles editors git ssh codex pi skills shell macos render install-nvim install-uv install-codex install-claude install-pi install-gh install-glab"
 
 usage() {
     cat << 'EOF'
@@ -43,7 +43,7 @@ Usage: ~/env/bootstrap.sh [--defaults] [--skip-installs] [--only STEP,...]
 
 Steps for --only:
   dotfiles editors git ssh codex pi skills shell macos render
-  install-nvim install-uv install-codex install-claude install-pi install-gh
+  install-nvim install-uv install-codex install-claude install-pi install-gh install-glab
 EOF
 }
 
@@ -1563,6 +1563,159 @@ gh_login_from() {
     esac
 }
 
+# GitLab CLI: the latest release, in ~/env/bin/glab (on PATH as ~/bin/glab,
+# gitignored). Kept current on each run; a glab elsewhere on PATH that is at
+# least as new (or any on macOS, where Homebrew keeps it current) is used instead.
+# Offline, whatever is installed stays. Then logs glab in when it can.
+GLAB_TOKENS_FILE="$HOME/.config/env/glab_tokens"
+
+# Prints the version of a glab binary (e.g. 1.138.0), or nothing if it does not run.
+glab_version_of() {
+    [ -n "$1" ] || return 0
+    "$1" --version 2>/dev/null | sed -En '1s/^glab (version )?([0-9][0-9.]*).*/\2/p' || true
+}
+
+# Prints the latest glab release (e.g. 1.138.0), or nothing when GitLab is out of reach.
+glab_latest_version() {
+    local url version
+    url=$(curl -fsSLI --max-time 20 -o /dev/null -w '%{url_effective}' \
+        https://gitlab.com/gitlab-org/cli/-/releases/permalink/latest 2>/dev/null) || return 0
+    version=${url##*/releases/v}
+    case "$version" in
+        [0-9]*.[0-9]*) case "$version" in *[!0-9.]*) ;; *) printf '%s\n' "$version" ;; esac ;;
+    esac
+}
+
+# The first glab on PATH that is not ~/env/bin/glab, if any.
+other_glab() {
+    local candidate ours
+    ours=$(resolve_path "$ENV_REPO_DIR/bin/glab" 2>/dev/null || true)
+    while IFS= read -r candidate; do
+        [ -n "$candidate" ] || continue
+        if [ "$(resolve_path "$candidate" 2>/dev/null || true)" != "$ours" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done <<< "$(type -ap glab 2>/dev/null || true)"
+}
+
+install_glab() {
+    local version="$1" os arch asset tmp_dir sum want target="$ENV_REPO_DIR/bin/glab"
+    case "$(uname -s)" in
+        Linux) os=linux ;;
+        Darwin) os=darwin ;;
+        *) warn "no glab build for $(uname -s)"; return 1 ;;
+    esac
+    case "$(uname -m)" in
+        x86_64|amd64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        *) warn "no glab build for $(uname -m)"; return 1 ;;
+    esac
+    asset="glab_${version}_${os}_${arch}.tar.gz"
+
+    tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/env-glab.XXXXXX")
+    if ! download_to "https://gitlab.com/gitlab-org/cli/-/releases/v$version/downloads/$asset" "$tmp_dir/$asset"; then
+        warn "glab download failed"
+        rm -rf "$tmp_dir"
+        return 1
+    fi
+    if download_to "https://gitlab.com/gitlab-org/cli/-/releases/v$version/downloads/checksums.txt" "$tmp_dir/checksums.txt"; then
+        want=$(awk -v f="$asset" '$2 == f { print $1 }' "$tmp_dir/checksums.txt")
+        sum=$(sha256_of "$tmp_dir/$asset")
+        if [ -n "$sum" ] && [ -n "$want" ] && [ "$sum" != "$want" ]; then
+            warn "glab $asset does not match its published checksum; not installing"
+            rm -rf "$tmp_dir"
+            return 1
+        fi
+    fi
+    tar -C "$tmp_dir" -xzf "$tmp_dir/$asset" || true
+    if [ -z "$(glab_version_of "$tmp_dir/bin/glab")" ]; then
+        warn "downloaded glab does not run on this machine; keeping the current install"
+        rm -rf "$tmp_dir"
+        return 1
+    fi
+    # Copied next to the target first, so the final mv is atomic.
+    cp "$tmp_dir/bin/glab" "$target.new"
+    chmod 755 "$target.new"
+    mv -f "$target.new" "$target"
+    rm -rf "$tmp_dir"
+    hash -r
+    info "installed glab $version in $target"
+}
+
+# Prints the glab to use: ~/env/bin/glab if present, else the first one on PATH.
+find_glab() {
+    if [ -x "$ENV_REPO_DIR/bin/glab" ]; then
+        printf '%s\n' "$ENV_REPO_DIR/bin/glab"
+    else
+        other_glab
+    fi
+}
+
+maybe_install_glab() {
+    local ours="$ENV_REPO_DIR/bin/glab" other other_version ours_version latest
+    other=$(other_glab)
+    other_version=$(glab_version_of "$other")
+    ours_version=$(glab_version_of "$ours")
+    latest=$(glab_latest_version)
+    if [ -n "$other_version" ] && [ "$(uname -s)" = Darwin ]; then
+        info "glab $other_version found at $other; skipping"
+    elif [ -z "$latest" ]; then
+        if [ -n "$ours_version" ] || [ -n "$other_version" ]; then
+            info "glab: cannot reach GitLab to check for a newer release; keeping glab ${ours_version:-$other_version}"
+        else
+            warn "glab: cannot reach GitLab; skipping the glab install"
+        fi
+    elif [ -n "$other_version" ] && version_at_least "$other_version" "$latest"; then
+        info "glab $other_version found at $other; skipping"
+    elif [ "$ours_version" = "$latest" ]; then
+        info "glab $latest is current in $ours"
+    elif [ -n "$ours_version" ] || ask_yes_no "Install GitLab CLI (glab) in ~/env/bin?" y; then
+        install_glab "$latest" || warn "glab install failed"
+    fi
+    configure_glab_auth
+}
+
+# Logs glab in to each host in the private file ~/.config/env/glab_tokens
+# (tab-separated "<host>\t<token>" lines; env-deploy forwards the laptop's
+# tokens there). Tokens only ever travel on stdin.
+configure_glab_auth() {
+    local glab_bin host tok login_args
+    glab_bin=$(find_glab)
+    [ -n "$glab_bin" ] || return 0
+    if [ ! -s "$GLAB_TOKENS_FILE" ]; then
+        if env -u GITLAB_TOKEN -u GITLAB_ACCESS_TOKEN -u OAUTH_TOKEN \
+                "$glab_bin" auth status >/dev/null 2>&1; then
+            info "glab: logged in"
+        else
+            info "glab: not logged in; run: glab auth login"
+        fi
+        return 0
+    fi
+    chmod 600 "$GLAB_TOKENS_FILE"
+    while IFS=$'\t' read -r host tok || [ -n "$host" ]; do
+        case "$host" in ''|'#'*) continue ;; esac
+        [ -n "$tok" ] || continue
+        if env -u GITLAB_TOKEN -u GITLAB_ACCESS_TOKEN -u OAUTH_TOKEN \
+                "$glab_bin" auth status --hostname "$host" >/dev/null 2>&1; then
+            info "glab: logged in to $host"
+            continue
+        fi
+        login_args=(--hostname "$host" --stdin --api-protocol https --git-protocol ssh)
+        if [ "$(uname -s)" != Darwin ]; then
+            login_args+=(--insecure-storage)
+        fi
+        if printf '%s\n' "$tok" | env -u GITLAB_TOKEN -u GITLAB_ACCESS_TOKEN -u OAUTH_TOKEN \
+                "$glab_bin" auth login "${login_args[@]}" 2>&1 | sed 's/^/  /' \
+            && env -u GITLAB_TOKEN -u GITLAB_ACCESS_TOKEN -u OAUTH_TOKEN \
+                "$glab_bin" auth status --hostname "$host" >/dev/null 2>&1; then
+            info "glab: logged in to $host with the token from $GLAB_TOKENS_FILE"
+        else
+            warn "glab: login to $host with the token from $GLAB_TOKENS_FILE failed; run: glab auth login --hostname $host"
+        fi
+    done < "$GLAB_TOKENS_FILE"
+}
+
 install_julia() {
     local version
     mkdir -p "$HOME/.vim/pack/plugins/start"
@@ -1668,6 +1821,7 @@ install_tools() {
     maybe_install_pi
     install_pi_packages
     maybe_install_gh
+    maybe_install_glab
     if [ "$INSTALL_JULIA" = 1 ]; then
         install_julia
     fi
@@ -1693,6 +1847,7 @@ run_step() {
         install-claude) maybe_install_claude ;;
         install-pi) maybe_install_pi; install_pi_packages ;;
         install-gh) maybe_install_gh ;;
+        install-glab) maybe_install_glab ;;
         *) die "unknown step '$1' (see --help)" ;;
     esac
 }

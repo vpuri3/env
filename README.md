@@ -42,9 +42,9 @@ Bootstrap only writes under `$HOME` and the Python work directory. It never
 uses `sudo` or a system package manager, and it leaves an existing Homebrew
 (personal or IT-managed) alone, so it is safe on company-managed machines and
 shared clusters. Optional tools (Neovim, uv, Codex CLI, Claude Code, Julia)
-are installed user-local under `~/.local`; the GitHub CLI goes to
-`~/env/bin/gh` (gitignored, on `PATH` as `~/bin/gh`), kept at the latest
-release on each run.
+are installed user-local under `~/.local`; the GitHub and GitLab CLIs go to
+`~/env/bin/gh` and `~/env/bin/glab` (gitignored, on `PATH` as `~/bin/gh` and
+`~/bin/glab`), kept at the latest release on each run.
 
 `gh` logs itself in when it can: a token in `GH_TOKEN` / `GITHUB_TOKEN` or in
 the private file `~/.config/env/gh_token` (mode 600) is stored with
@@ -52,6 +52,12 @@ the private file `~/.config/env/gh_token` (mode 600) is stored with
 `gh auth token` in that file on the cluster (over ssh stdin, never on a
 command line). Otherwise bootstrap prints `gh auth login -h github.com -p ssh -w`.
 Re-run just this: `~/env/bootstrap.sh --defaults --only install-gh`.
+
+`glab` does the same: `env-deploy` forwards each authenticated host's token from
+the laptop's `glab` config/keyring to `~/.config/env/glab_tokens` (mode 600,
+tab-separated `<host>\t<token>` lines, over ssh stdin), and `install-glab` logs
+in via `glab auth login --stdin`. Re-run just this:
+`~/env/bootstrap.sh --defaults --only install-glab`.
 
 Neovim and the tree-sitter CLI are pinned (`NVIM_VERSION`, `TREE_SITTER_VERSION`
 at the top of `bootstrap.sh`); bump them and re-run to upgrade every machine.

@@ -1,4 +1,5 @@
 .claude/settings.local.json
 .bootstrap-test.*
 /bin/gh
+/bin/glab
 __pycache__/

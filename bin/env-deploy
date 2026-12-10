@@ -252,6 +252,43 @@ if command -v gh >/dev/null 2>&1 && gh_token=$(gh auth token -h github.com 2>/de
 fi
 unset gh_token
 
+# This machine's glab tokens (for every configured host that has one, from
+# keyring or config.yml) go to the cluster's private ~/.config/env/glab_tokens
+# as "<host>\t<token>" lines, where bootstrap logs glab in with them. Only
+# through variables and stdin: never on a command line, never printed.
+if command -v glab >/dev/null 2>&1 && glab_cfg=$(glab config path 2>/dev/null) \
+    && [ -f "$glab_cfg" ]; then
+    glab_tokens=""
+    while IFS= read -r glab_host; do
+        [ -n "$glab_host" ] || continue
+        glab_tok=$(glab config get token --host "$glab_host" 2>/dev/null || true)
+        if [ -n "$glab_tok" ]; then
+            glab_tokens="${glab_tokens}${glab_host}"$'\t'"${glab_tok}"$'\n'
+        fi
+    done < <(awk '
+        /^hosts:[[:space:]]*$/ { in_hosts=1; indent=0; next }
+        in_hosts && /^[^[:space:]#]/ { in_hosts=0 }
+        in_hosts && /^[[:space:]]+[^[:space:]#]+:[[:space:]]*$/ {
+            match($0, /^[[:space:]]+/)
+            if (indent == 0) indent = RLENGTH
+            if (RLENGTH == indent) {
+                h = $0
+                sub(/^[[:space:]]+/, "", h)
+                sub(/:[[:space:]]*$/, "", h)
+                print h
+            }
+        }
+    ' "$glab_cfg")
+    if [ -n "$glab_tokens" ]; then
+        printf '== forwarding your glab token(s) to %s\n' "$SSH_HOST"
+        if ! printf '%s' "$glab_tokens" | ssh "${cm[@]}" "$SSH_HOST" \
+            'umask 077; mkdir -p "$HOME/.config/env" && cat > "$HOME/.config/env/glab_tokens.new" && mv -f "$HOME/.config/env/glab_tokens.new" "$HOME/.config/env/glab_tokens"'; then
+            printf 'env-deploy: could not forward glab tokens; log in on the cluster with glab auth login\n' >&2
+        fi
+    fi
+fi
+unset glab_cfg glab_host glab_tok glab_tokens
+
 # Forward private laptop files (mode 600, over stdin, never on a command line):
 # ~/.pi/agent/models.json (if present) and any paths listed in
 # ~/.config/env/forward_files (one path relative to $HOME per line).
