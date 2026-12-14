@@ -3,10 +3,8 @@
 # models and thinkingLevel changed, plus the worker rules at the end. Re-copy when the package is upgraded.
 name: coder-fast
 icon: ""
-description: Fast worker (Sonnet, low thinking) for one well-specified piece of a larger task - a brief with owned files, decisions made and a narrow check. Many run in parallel, each in its own worktree. Not for open design questions or debugging with no lead.
-thinkingLevel: low
-models:
-  - anthropic/claude-sonnet-5-5
+description: Fast worker (session model, medium thinking) for one well-specified piece of a larger task - a brief with owned files, decisions made and a narrow check. Many run in parallel, each in its own worktree. Not for open design questions or debugging with no lead.
+thinkingLevel: medium
 color: mdCode
 modelSuggestions:
   - sonnet-5.5

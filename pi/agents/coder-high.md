@@ -3,10 +3,8 @@
 # and thinkingLevel changed. Re-copy when the package is upgraded.
 name: coder-high
 icon: ""
-description: Deep-thinking coder (Claude Fable 5.2, high thinking) for tricky Triton kernels, subtle numerical/concurrency bugs, and complex implementations that benefit from extra reasoning.
+description: Deep-thinking coder (session model, high thinking) for tricky Triton kernels, subtle numerical/concurrency bugs, and complex implementations that benefit from extra reasoning.
 thinkingLevel: high
-models:
-  - anthropic/claude-fable-5-2
 color: mdCode
 modelSuggestions:
   - sonnet-5.5

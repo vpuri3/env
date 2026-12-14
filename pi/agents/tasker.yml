@@ -1,0 +1,2 @@
+# User decision 2026-12-09: subagents inherit the session model (defaulting to Neon) at medium thinking (high for coder-high). Do not change model/thinking without asking the user.
+thinkingLevel: medium

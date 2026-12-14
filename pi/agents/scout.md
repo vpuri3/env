@@ -1,11 +1,8 @@
 ---
 name: scout
-description: Fast, cheap helper (Sonnet, low thinking) for lookups and noisy commands - find where something is defined or used, read docs or source and answer a narrow question, run a test suite or build and report only the failures, summarize a long log. Returns a few lines. Never edits project files and makes no design decisions.
-thinkingLevel: low
+description: Fast helper (session model, medium thinking) for lookups and noisy commands - find where something is defined or used, read docs or source and answer a narrow question, run a test suite or build and report only the failures, summarize a long log. Returns a few lines. Never edits project files and makes no design decisions.
+thinkingLevel: medium
 color: success
-models:
-  - anthropic/claude-sonnet-5-5
-  - anthropic/claude-haiku-5-5
 tools:
   allow:
     - read

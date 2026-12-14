@@ -12,17 +12,33 @@ agent hops, run independent work in parallel, and keep the main thread free.
 
 | Type | Model / thinking | Use for |
 | --- | --- | --- |
-| main (you) | Opus | Talk to the user, split work into lanes, write the decisions into tasks, merge lanes. Not long implementation. |
-| `architect` | Opus, medium | Design questions and multi-lane plans: lanes, owned files, interfaces, acceptance checks. |
-| `coder` / `coder-low` / `coder-high` | Opus, medium / Fable 5.2, low / Fable 5.2, high | A part that needs real judgment (design details left open). Not the default for debugging: see "Debugging" below. `coder-low` for well-specified lanes; `coder-high` for tricky kernels, subtle numerical/concurrency bugs, or hard implementations. |
-| `coder-fast` | Sonnet, low | Worker for one well-briefed part of a fanned-out task (owned files, decisions made, narrow check). The default writer. |
-| `reviewer` | Opus, medium | Fresh-context review of a finished lane. Never edits. |
-| `scout` | Sonnet, low | Lookups, running slow test suites and reporting only the failures, log and session triage. Never edits. |
-| `tasker` | Opus, low | Small bounded jobs that edit files (one-site fixes, mechanical edits). |
-| `slurm-operator` | Sonnet, low | Short-lived compute-node runner for bounded (< 15 min) noisy jobs: installs, cache builds, microbenchmarks, multi-GPU `pytest`. Routine `sjob pool` sweeps stay on the main thread. |
+| main (you) | Session model (Neon) | Talk to the user, split work into lanes, write the decisions into tasks, merge lanes. Not long implementation. |
+| `architect` | Session model, medium | Design questions and multi-lane plans: lanes, owned files, interfaces, acceptance checks. |
+| `coder` / `coder-low` / `coder-high` | Session model, medium / medium / high | A part that needs real judgment (design details left open). Not the default for debugging: see "Debugging" below. `coder-low` for well-specified lanes; `coder-high` for tricky kernels, subtle numerical/concurrency bugs, or hard implementations. |
+| `coder-fast` | Session model, medium | Worker for one well-briefed part of a fanned-out task (owned files, decisions made, narrow check). The default writer. |
+| `reviewer` | Session model, medium | Fresh-context review of a finished lane. Never edits. |
+| `breaker` | Session model, high | Read-only adversarial falsifier for `boost`: attacks one exact git SHA with `/tmp` edge-case/fuzz/stress/GPU tests and returns `PASS` or `BREAK` + minimal reproducer. Never edits repo files. |
+| `scout` | Session model, medium | Lookups, running slow test suites and reporting only the failures, log and session triage. Never edits. |
+| `tasker` | Session model, medium | Small bounded jobs that edit files (one-site fixes, mechanical edits). |
+| `slurm-operator` | Session model, medium | Short-lived compute-node runner for bounded (< 15 min) noisy jobs: installs, cache builds, microbenchmarks, multi-GPU `pytest`. Routine `sjob pool` sweeps stay on the main thread. |
 
 Choosing among these types is fine. Don't change a type's model or thinking level, per
 spawn or in config, without asking the user.
+
+## Auto-selecting workflows (don't wait for slash commands)
+
+Pick the workflow from the task shape automatically and load its `SKILL.md`:
+
+| Task shape | Workflow | When to use |
+| --- | --- | --- |
+| Rough design or half-baked idea needing deep stress-testing | **`grill-me`** (`skills/grill-me/SKILL.md`, `/grill-me`) | Read codebase first, run 1–3 focused `ask_user_question` rounds down decision branches, output a compact Locked Spec before coding. |
+| Underspecified, high-stakes, or multi-lane task | **Scope-lock (`ask_user_question`)** | Before spawning workers, ask **one** batch of structured questions covering invariants, required checks, and **forbidden shortcuts** (what must not be weakened or skipped), then pass the locked spec verbatim into every worker brief. |
+| Separable parts with disjoint files, or unknown failure/flake | **`swarm` (partition / debug)** (`skills/swarm/SKILL.md`) | Parallel `agent-lane` worktrees, merge as each finishes, verify once. |
+| Optimization, perf tuning, or competing repro hypotheses | **`swarm` (race)** (`skills/swarm/SKILL.md`) | Parallel arms with explicit `first-pass` / `best-of` rule and mandatory git SHA + measurement method in every report. |
+| One hard design, architecture, or kernel shape where attempt #1 can lock in the wrong abstraction | **`arena`** (`skills/arena/SKILL.md`) | 2–3 parallel candidates in separate worktrees → fresh `reviewer` cross-judge on a 3–6 criterion rubric → pick base + graft best ideas. |
+| Tricky correctness, numerical/gradient parity, Triton/CUDA kernel, concurrency, or distributed change | **`boost`** (`skills/boost/SKILL.md`) | SHA-locked `coder-high → breaker` adversarial loop (max 3 rounds, sharing any held GPU `JOBID`) until `VERDICT: PASS <sha>`. |
+
+A small, clear change (one file, a few minutes) goes straight to one `coder-fast` or `tasker` — don't add ceremony where it doesn't pay.
 
 ## Lanes: one writer per worktree
 
@@ -48,12 +64,15 @@ spawn or in config, without asking the user.
 
 A task with separable parts (tooling + tests + docs, several features, per-module
 changes) is not one coder's job: one coder works through them in series, and the
-user waits 20+ minutes. Follow the `/fanout` recipe (`~/env/pi/prompts/fanout.md`):
+user waits 20+ minutes. Follow the `swarm` skill (`~/.agents/skills/swarm/SKILL.md`,
+`/swarm`):
 
 1. Scope in 2-3 minutes with parallel `scout`s; don't implement.
-2. Split into 2-5 parts with disjoint files and write a self-contained brief for each.
+2. Declare the shape (**partition** with 2–5 disjoint-file slices, **race** with
+   `first-pass`/`best-of`, or **debug**) and write a self-contained brief for each
+   worker, including mandatory git SHA + measurement-method reporting.
 3. One `agent-lane` worktree and one `coder-fast` per part, all spawned in one turn
-   (`coder` only for a part that needs real judgment).
+   (`coder` / `coder-high` only for parts needing real judgment or tricky kernels).
 4. Merge each part as it finishes, run the full checks once, send failures back to
    the worker that owns the file.
 

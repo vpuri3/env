@@ -1,6 +1,6 @@
 ---
 name: manuscript-swarm
-description: Multi-agent manuscript authoring workflow for parallel LaTeX drafting with Claude Fable 5.2 subagents. Covers modular file decomposition, parallel fan-out, conflict-free ownership, and build/review passes.
+description: Multi-agent manuscript authoring workflow for parallel LaTeX drafting with subagents. Covers modular file decomposition, parallel fan-out, conflict-free ownership, and build/review passes.
 ---
 
 # Multi-Agent Manuscript Workflow (Swarm Pattern)
@@ -38,7 +38,7 @@ Before spawning writing subagents, the coordinator creates and freezes:
 - `PLAN.md` & `TODO.md` — page budget, ownership map, and open experiments/items.
 
 ## 3. Subagent Selection and Fan-Out
-- **Default writing model:** `anthropic/claude-fable-5-2` (`writer-fable` agent type; or `coder-low` if `writer-fable` is not yet registered in the active session).
+- **Default writing agent:** `writer-fable` (inherits the session model at medium thinking; or `coder-low` if `writer-fable` is not yet registered in the active session).
 - **Mandatory reading list in every subagent brief:**
   1. `~/env/skills/paper-writing/SKILL.md`
   2. `<manuscript>/AGENTS.md` and `<manuscript>/NOTES.md` (notation & label registry)

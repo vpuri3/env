@@ -1,10 +1,8 @@
 ---
 name: writer-fable
 icon: ""
-description: Fast academic/technical writer on Claude Fable 5.2 (low thinking) for parallel manuscript drafting of well-specified LaTeX sections.
-thinkingLevel: low
-models:
-  - anthropic/claude-fable-5-2
+description: Academic/technical writer (session model, medium thinking) for parallel manuscript drafting of well-specified LaTeX sections.
+thinkingLevel: medium
 color: mdHeading
 tools:
   allow:

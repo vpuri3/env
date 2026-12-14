@@ -3,10 +3,8 @@
 # and thinkingLevel changed. Re-copy when the package is upgraded.
 name: coder-low
 icon: ""
-description: Same as coder but with low thinking, for well-specified implementation and fix-up work whose design decisions are already written into the task. Part of a low-vs-medium thinking A/B; see ~/.pi/agent/AGENTS.md.
-thinkingLevel: low
-models:
-  - anthropic/claude-fable-5-2
+description: Well-specified implementation and fix-up worker (session model, medium thinking) whose design decisions are already written into the task.
+thinkingLevel: medium
 color: mdCode
 modelSuggestions:
   - sonnet-5.5
