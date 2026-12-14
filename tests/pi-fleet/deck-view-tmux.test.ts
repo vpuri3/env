@@ -219,7 +219,7 @@ test("a closed row: the holder previews its conversation; C-l opens it in less i
 		// C-l: less in the slot (the same holder pane), focused, at the end of the transcript.
 		const t0 = Date.now();
 		d.keys("C-l");
-		await waitList(d, "less in the slot", () => d.activeIndex() === "3" && /q\/C-h back · ⏎ resume/.test(d.slotScreen()) && /MARKER-LAST-ANSWER/.test(d.slotScreen()));
+		await waitList(d, "less in the slot", () => d.activeIndex() === "3" && /q back · ⏎ resume/.test(d.slotScreen()) && /MARKER-LAST-ANSWER/.test(d.slotScreen()));
 		assert.ok(Date.now() - t0 < 3000, `pager after ${Date.now() - t0} ms`);
 		assert.equal(d.slot().pane, holder);
 		assert.equal(deckWindow().length, 4);
@@ -241,12 +241,12 @@ test("a closed row: the holder previews its conversation; C-l opens it in less i
 		const pidsBefore = holderPids();
 		assert.match(pidsBefore, /^nvim-holder \S+ \d+, term-holder \S+ \d+$/);
 		assert.ok(!d.panes().some((p) => p.role === "pi"), "q resumes nothing");
-		// C-l again, C-h (as the root binding does), move on: the holder gets its sleep back and shows the next frame.
+		// C-l again, back to the list (as prefix h does), move on: the holder gets its sleep back and shows the next frame.
 		d.keys("C-l");
-		await waitList(d, "less again", () => d.activeIndex() === "3" && /q\/C-h back/.test(d.slotScreen()));
+		await waitList(d, "less again", () => d.activeIndex() === "3" && /q back/.test(d.slotScreen()));
 		d.tmux(["select-pane", "-t", "=deck:=deck.0"]);
 		d.keys("k");
-		await waitList(d, "the holder restored", () => command() === "sleep" && pagerOn() === "" && !/q\/C-h back/.test(d.slotScreen()));
+		await waitList(d, "the holder restored", () => command() === "sleep" && pagerOn() === "" && !/q back/.test(d.slotScreen()));
 		assert.deepEqual([d.slot().pane, deckWindow().length], [holder, 4]);
 		d.keys("j");
 		await waitList(d, "the card", () => /── transcript/.test(d.slotScreen()));
@@ -256,7 +256,7 @@ test("a closed row: the holder previews its conversation; C-l opens it in less i
 		d.keys("j");
 		await waitList(d, "the card", () => /── transcript/.test(d.slotScreen()));
 		d.keys("C-l");
-		await waitList(d, "less again", () => d.activeIndex() === "3" && /q\/C-h back/.test(d.slotScreen()));
+		await waitList(d, "less again", () => d.activeIndex() === "3" && /q back/.test(d.slotScreen()));
 		d.tmux(["send-keys", "-t", "=deck:=deck.3", "Enter"]);
 		await waitList(d, "resumed in the slot", () => d.slot().role === "pi" && d.slot().session === root && d.activeIndex() === "3", 15_000);
 		await waitList(d, "the stub pi started on that file", () => /--session .*0000000f0101\.jsonl/.test(d.file(root, "runs")));
@@ -298,10 +298,15 @@ test("popup: C-c detaches (q does not); an outside row previews its pane in the 
 		await waitList(d, "the deck client in the popup", () => d.tmux(["list-clients", "-F", "#{client_name}"]) !== "", 15_000);
 		const outerClient = d.tmux(["list-clients", "-F", "#{client_name}"], "outer");
 		await waitList(d, "the outside group", () => /outside \(your tmux\)/.test(d.listScreen()) && /notes outside/.test(d.listScreen()));
-		// `open` focused the slot (the stub pi): C-h back to the list; q is no detach; C-c detaches: the popup
-		// closes, the deck stays.
-		h.keys("C-h");
-		await waitList(d, "the list focused", () => d.activeIndex() === "0");
+		// `open` focused the slot (the stub pi): prefix h moves left (prefix k up to the list); q is no detach;
+		// C-c detaches: the popup closes, the deck stays.
+		h.keys("C-s", "h");
+		await waitList(d, "moved left from pi", () => d.activeIndex() !== "3");
+		while (d.activeIndex() !== "0") {
+			const prev = d.activeIndex();
+			h.keys("C-s", "k");
+			await waitList(d, "moved up toward list", () => d.activeIndex() !== prev);
+		}
 		h.keys("q");
 		await sleep(500);
 		assert.notEqual(d.tmux(["list-clients", "-F", "#{client_name}"]), "", "q does not detach");

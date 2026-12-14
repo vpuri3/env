@@ -47,7 +47,7 @@
  * when it differs, and cleared on exit; entering waiting/question/error rings the deck client's bell.
  *
  * Keys: NORMAL j/k ↓/↑ C-n/C-p PgUp/PgDn move · Enter/C-l open (deck row: focus the slot; closed or
- * crashed: Enter resumes into the pool, C-l reads the transcript in less (q or C-h back; Enter in
+ * crashed: Enter resumes into the pool, C-l reads the transcript in less (q or prefix h back; Enter in
  * less resumes); outside: close the popup and jump the outer client there via @deck_jump; subagent:
  * Enter its main, C-l its transcript; header: fold; `+N closed`: unfold) · Space subagents / fold · a new
  * session in the row's repo · d kill (inline: y, d or Enter kill · s kill + scancel · n or Esc no) · i or / INSERT · ! @ # & / 0
@@ -448,7 +448,7 @@ const HELP_LINES = [
 	"  Enter             closed/crashed: resume it as a pi in the deck",
 	"  C-l               closed/crashed/other subagent: read its transcript in the",
 	"                    right pane (less: j/k C-d/C-u C-f/C-b g/G / ? n/N;",
-	"                    q or C-h back here; Enter resumes it)",
+	"                    q or prefix h back here; Enter resumes it)",
 	"  Space             subagents of a session / fold a group",
 	"                    (on +N closed: a repo's older closed sessions)",
 	"  a                 new session in the row's repo",
@@ -459,10 +459,10 @@ const HELP_LINES = [
 	"  d                 kill: y/⏎/d kill · s kill + scancel Slurm · n/Esc no",
 	"  i  /              search (INSERT)    Esc  clear the search",
 	"  ! @ # &   0       only working / waiting / idle / error;  all",
-	"  C-c (prefix d)    detach    C-j  the nvim below    C-l  the pi",
+	"  C-c (prefix d)    detach",
 	"  C-d               kill every deck session and the deck (asks; C-d again or y)",
-	"  panes: C-h/C-j/C-k/C-l move: list, nvim, shell down the left, pi right",
-	"         (pi: C-h back here)   prefix e  pi ↔ nvim   prefix z  zoom",
+	"  panes (prefix C-s): prefix h/j/k/l move (list, nvim, shell left; pi right)",
+	"                      prefix e  pi ↔ nvim    prefix z  zoom",
 	"INSERT",
 	"  letters           fuzzy terms (all must match name, repo, cwd, message)",
 	"  C-n/C-p ↑/↓       move    Enter  open    Esc  back to NORMAL",

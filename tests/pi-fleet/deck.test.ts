@@ -355,11 +355,10 @@ test("deck.tmux.conf: options and keys (list-keys, show -gv)", { skip: skipTmux 
 		assert.equal(d.tmux(["show", "-gv", "@deck_nvim_height_pct"]), "40");
 		assert.match(d.tmux(["show", "-sv", "terminal-features"]), /tmux\*:extkeys/);
 		assert.match(d.tmux(["show-hooks", "-wg"]), /pane-died\[0\] if-shell -F "#\{==:#\{@pi_fleet_role\},list\}" (\{ )?respawn-pane/);
-		// C-h/j/k/l: the neighbouring pane, else the key itself (pi: C-h always the list; list: C-l its own).
-		assert.match(d.tmux(["list-keys", "-T", "root", "C-h"]), /if-shell -F .*pane_at_left.*@pi_fleet_role\},pi.*send-keys C-h.*select-pane -t =deck:=deck\.0/);
-		assert.match(d.tmux(["list-keys", "-T", "root", "C-j"]), /if-shell -F .*pane_at_bottom.*send-keys C-j.*select-pane -D/);
-		assert.match(d.tmux(["list-keys", "-T", "root", "C-k"]), /if-shell -F .*pane_at_top.*send-keys C-k.*select-pane -U/);
-		assert.match(d.tmux(["list-keys", "-T", "root", "C-l"]), /if-shell -F .*pane_at_right.*list.*send-keys C-l.*select-pane -t =deck:=deck\.3/);
+		// No root C-h/j/k/l bindings: programs receive them directly; pane navigation uses prefix h/j/k/l.
+		for (const k of ["C-h", "C-j", "C-k", "C-l"]) {
+			assert.equal(d.tryTmux(["list-keys", "-T", "root", k]), undefined, `no root ${k}`);
+		}
 		// No right-click menus (Kill, Respawn, Split, Swap would break a pi or the two-pane layout).
 		const root = d.tmux(["list-keys", "-T", "root"]);
 		assert.doesNotMatch(root, /MouseDown3/);
@@ -367,9 +366,9 @@ test("deck.tmux.conf: options and keys (list-keys, show -gv)", { skip: skipTmux 
 		// The list loop in pi-deck-attach is deck.ts's LIST_LOOP.
 		assert.ok(readFileSync(attachBin, "utf8").includes(`list_loop='${LIST_LOOP}'`), "bin/pi-deck-attach list_loop != LIST_LOOP");
 		const prefix = d.tmux(["list-keys", "-T", "prefix"]);
-		for (const k of ["h", "j", "k", "l"]) {
-			assert.match(prefix, new RegExp(`prefix\\s+${k}\\s+send-keys C-${k}`));
-			assert.match(prefix, new RegExp(`prefix\\s+C-${k}\\s+send-keys C-${k}`));
+		for (const [k, dir] of [["h", "-L"], ["j", "-D"], ["k", "-U"], ["l", "-R"]] as const) {
+			assert.match(prefix, new RegExp(`prefix\\s+${k}\\s+select-pane ${dir}`));
+			assert.doesNotMatch(prefix, new RegExp(`prefix\\s+C-${k}\\s`));
 		}
 		assert.match(prefix, /prefix\s+z\s+resize-pane -Z/);
 		assert.match(prefix, /prefix\s+g\s+detach-client/);
@@ -1004,7 +1003,7 @@ test("kill-deck leaves the deck running for an nvim with unsaved changes unless 
 
 // ---------------------------------------------------------------- keys through the popup
 
-test("popup: attach, C-h/j/k/l between the panes, prefix C-<key>, Shift+Enter, prefix e, prefix z, prefix g", { skip: skipNvim, timeout: 120_000 }, async () => {
+test("popup: attach, prefix h/j/k/l between the panes, C-h/j/k/l to programs, Shift+Enter, prefix e, prefix z, prefix g", { skip: skipNvim, timeout: 120_000 }, async () => {
 	const d = new Deck();
 	try {
 		d.start();
@@ -1045,7 +1044,10 @@ test("popup: attach, C-h/j/k/l between the panes, prefix C-<key>, Shift+Enter, p
 		// Shift+Enter reaches the pool pi byte-exact.
 		h.hex("1b 5b 31 33 3b 32 75");
 		await waitFor("Shift+Enter in the pi", () => d.file(s.id, "keys").includes("\x1b[13;2u"));
-		// In the pi C-j and C-k are the pi's (nothing above or below it); C-l too (at the right edge).
+		// In the pi C-h/j/k/l all reach the pi directly; the outer root C-h does not fire.
+		h.keys("C-h");
+		await waitFor("C-h in the pi", () => d.file(s.id, "keys").endsWith("\x08"));
+		assert.equal(d.tryTmux(["show", "-gv", "@outer_ch"], "outer") ?? "", "");
 		h.keys("C-j");
 		await waitFor("C-j in the pi", () => d.file(s.id, "keys").endsWith("\n"));
 		h.keys("C-k");
@@ -1053,61 +1055,48 @@ test("popup: attach, C-h/j/k/l between the panes, prefix C-<key>, Shift+Enter, p
 		h.keys("C-l");
 		await waitFor("C-l in the pi", () => d.file(s.id, "keys").endsWith("\x0c"));
 		assert.equal(d.activeIndex(), "3");
-		// C-h: back to the list; the pi gets nothing, the outer root C-h does not fire.
+		// prefix h: back to the list; the pi gets nothing.
 		const keysBefore = d.file(s.id, "keys");
-		h.keys("C-h");
+		h.keys("C-s", "h");
 		await waitFor("list focused", () => d.activeIndex() === "0");
 		assert.equal(d.file(s.id, "keys"), keysBefore);
-		assert.equal(d.tryTmux(["show", "-gv", "@outer_ch"], "outer") ?? "", "");
-		// List: C-j down to the nvim; nvim: C-k up to the list, C-l right to the pi; C-h in the nvim stays there.
-		h.keys("C-j");
-		await waitFor("nvim slot focused (C-j)", () => d.activeIndex() === "1");
-		h.keys("C-k");
-		await waitFor("list focused (C-k)", () => d.activeIndex() === "0");
-		h.keys("C-j");
+		// List: prefix j down to the nvim; nvim: prefix k up to the list, prefix j back to nvim.
+		h.keys("C-s", "j");
+		await waitFor("nvim slot focused (prefix j)", () => d.activeIndex() === "1");
+		h.keys("C-s", "k");
+		await waitFor("list focused (prefix k)", () => d.activeIndex() === "0");
+		h.keys("C-s", "j");
 		await waitFor("nvim slot focused", () => d.activeIndex() === "1");
-		h.keys("C-h");
-		await sleep(300);
-		assert.equal(d.activeIndex(), "1", "C-h at the left edge goes to nvim");
-		// nvim: C-j down to the shell; the shell: C-h and C-j are its own (left and bottom edges), C-k up to
-		// the nvim, C-l right to the pi.
+		// nvim: prefix j down to the shell; in the shell C-h/j/k/l go to the shell, prefix k/l switch panes.
 		const term = d.termSlot();
 		assert.deepEqual([term.role, term.session], ["term", s.id]);
 		const typed = join(d.root, "term-keys");
 		d.tmux(["send-keys", "-t", term.pane, `stty raw -echo; cat > ${typed}`, "Enter"]);
 		await waitEq("the shell's foreground command", () => d.tmux(["display-message", "-p", "-t", term.pane, "#{pane_current_command}"]), "cat");
-		h.keys("C-j");
-		await waitFor("terminal slot focused (C-j)", () => d.activeIndex() === "2");
-		h.keys("C-h", "C-j");
-		await waitFor("C-h and C-j in the shell", () => existsSync(typed) && readFileSync(typed, "latin1").includes("\x08\n"));
+		h.keys("C-s", "j");
+		await waitFor("terminal slot focused (prefix j)", () => d.activeIndex() === "2");
+		h.keys("C-h", "C-j", "C-k", "C-l");
+		await waitFor("C-h/j/k/l in the shell", () => existsSync(typed) && readFileSync(typed, "latin1").includes("\x08\n\x0b\x0c"));
 		assert.equal(d.activeIndex(), "2");
-		h.keys("C-k");
-		await waitFor("nvim slot focused (C-k from the shell)", () => d.activeIndex() === "1");
-		h.keys("C-j");
+		h.keys("C-s", "k");
+		await waitFor("nvim slot focused (prefix k from the shell)", () => d.activeIndex() === "1");
+		h.keys("C-s", "j");
 		await waitFor("terminal slot focused", () => d.activeIndex() === "2");
-		h.keys("C-l");
-		await waitFor("pi slot focused (C-l from the shell)", () => d.activeIndex() === "3");
+		h.keys("C-s", "l");
+		await waitFor("pi slot focused (prefix l from the shell)", () => d.activeIndex() === "3");
 		d.tmux(["select-pane", "-t", "=deck:=deck.1"]);
-		h.keys("C-l");
-		await waitFor("pi slot focused (C-l)", () => d.activeIndex() === "3");
-		// prefix C-h / prefix h: a literal C-h to the pi.
-		h.keys("C-s", "C-h");
-		await waitFor("literal C-h in the pi", () => d.file(s.id, "keys").endsWith("\x08"));
-		const n = d.file(s.id, "keys").length;
-		h.keys("C-s", "h");
-		await waitFor("literal C-h in the pi (prefix h)", () => d.file(s.id, "keys").length > n && d.file(s.id, "keys").endsWith("\x08"));
-		assert.equal(d.activeIndex(), "3");
+		h.keys("C-s", "l");
+		await waitFor("pi slot focused (prefix l)", () => d.activeIndex() === "3");
 
 		// prefix e: pi slot <-> nvim slot (from the list: the nvim).
 		h.keys("C-s", "e");
 		await waitFor("nvim focused (prefix e)", () => d.activeIndex() === "1");
 		h.keys("C-s", "e");
 		await waitFor("pi focused (prefix e)", () => d.activeIndex() === "3");
-		h.keys("C-h");
-		await waitFor("list focused", () => d.activeIndex() === "0");
+		d.tmux(["select-pane", "-t", "=deck:=deck.0"]);
 		h.keys("C-s", "e");
 		await waitFor("nvim from the list (prefix e)", () => d.activeIndex() === "1");
-		// prefix z zooms the focused pane; C-l from a zoomed nvim is nvim's own (it is at every edge).
+		// prefix z zooms the focused pane.
 		h.keys("C-s", "z");
 		await waitFor("zoomed", () => d.tmux(["display-message", "-p", "-t", "=deck:=deck", "#{window_zoomed_flag}"]) === "1");
 		h.keys("C-s", "z");

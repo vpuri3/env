@@ -55,10 +55,9 @@ inside tmux in a popup). These keys run `~/env/bin/pi-fleet` and
 
 | Keys (in the deck, prefix `Ctrl+s` too) | Does |
 | --- | --- |
-| `Ctrl+h` `Ctrl+j` `Ctrl+k` `Ctrl+l` | move to the pane on that side: list ↔ nvim ↔ shell with `Ctrl+j`/`Ctrl+k`, nvim or shell → pi with `Ctrl+l`, pi → list with `Ctrl+h`. With no pane on that side the program gets the key (in pi `Ctrl+j`/`Ctrl+k`; in the shell `Ctrl+h`/`Ctrl+j`; in the list `Ctrl+l` is the list's: focus the pi) |
+| `prefix h` `j` `k` `l` | move to the pane left / down / up / right (same as your tmux) |
 | `prefix e` | focus pi ↔ nvim |
 | `prefix z` | zoom / unzoom the pane |
-| `prefix h` `j` `k` `l` (or `prefix Ctrl+h` …) | send a literal `Ctrl+h` … to the program |
 | `prefix d`, `prefix g` (or `Ctrl+c` in the list) | detach (closes the popup; the deck keeps running) |
 | `Ctrl+d` in the list | kill every deck session and the deck (asks first; `Ctrl+d` again or `y` confirms) |
 | `prefix [` | copy mode |

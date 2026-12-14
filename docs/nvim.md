@@ -29,14 +29,13 @@ Leader is **`Space`**. `nv` is an alias for `nvim`.
 
 Telescope skips `.git`, `node_modules`, `.venv`, `__pycache__`, caches,
 `wandb`, `build`/`dist` and similar directories. In a picker, `?` (normal
-mode) lists its keys; `q` or `Esc Esc` closes it. `Ctrl+h` is not mapped
-(tmux uses `Ctrl+h/j/k/l` to move between pi deck panes).
+mode) lists its keys; `q` or `Esc Esc` closes it.
 
 ## Windows, buffers, tabs
 
 | Keys | Does |
 | --- | --- |
-| `Ctrl+w h/j/k/l` | move to the split left / down / up / right (`Ctrl+h/j/k/l` are left to tmux) |
+| `Ctrl+w h/j/k/l` | move to the split left / down / up / right |
 | `Shift+h` / `Shift+l` | previous / next buffer |
 | `Ctrl+p` / `Ctrl+n` | previous / next tab |
 | `:T` | `:tabe` (new tab) |
@@ -89,7 +88,7 @@ LSP servers are installed by Mason on first use: `lua_ls`, `clangd`,
 | Completion keys (insert) | Does |
 | --- | --- |
 | `Tab` / `Shift+Tab` | next / previous item, or jump through snippet fields |
-| `Ctrl+n` / `Ctrl+p` | next / previous item (`Ctrl+j/k` are left to tmux pane navigation) |
+| `Ctrl+n` / `Ctrl+p` | next / previous item |
 | `Enter` | accept (the first item if none is selected) |
 | `Ctrl+Space` | open completion |
 | `Ctrl+e` | close |
@@ -121,7 +120,7 @@ normally. In a paired nvim:
 | `:w!!` | save + **interrupt**: pi gets the diff now (steer). It lands after the running tool call and never aborts a running command |
 | `:PiHelp` | explains the writes, reloads and conflicts (`q` closes) |
 | `:PiDiff` | compare your buffer with the version on disk (`q` closes) |
-| `:PiFocus` | back to the pi (in the pi deck the pi beside it, like `Ctrl+l` or `prefix e`; for a pi started by hand, like tmux `prefix e`) |
+| `:PiFocus` | back to the pi (in the pi deck the pi beside it, like `prefix l` or `prefix e`; for a pi started by hand, like tmux `prefix e`) |
 
 **When pi edits a file that is open here:**
 
@@ -135,8 +134,7 @@ normally. In a paired nvim:
 Saves of one file within 2 s go to pi as one diff. pi blocks the agent's
 `edit` and `write` on a file you saved until the agent has read it again.
 `/view` and the pi leader keys (`Space f f` …) open files here and then focus this
-pane. In the deck `Ctrl+l` goes to the pi and `Ctrl+k` to the session list
-(nvim maps nothing to `Ctrl+h/j/k/l`).
+pane. In the deck `prefix l` goes to the pi and `prefix k` to the session list.
 
 ## Troubleshooting
 

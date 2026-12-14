@@ -12,10 +12,10 @@ clusters (bash), with an idempotent bootstrap script.
 | [docs/nvim.md](docs/nvim.md) | Neovim keys, plugins, LSP, the pi-fleet paired nvim |
 | [docs/vscode.md](docs/vscode.md) | Cursor / VS Code with vscode-neovim |
 | [AGENTS.md](AGENTS.md) | rules for coding agents working in this repo (`CLAUDE.md` links to it) |
-| [skills/](skills/) | agent skills (`env-deploy`, `env-add-cluster`, `slurm-jobs`, `cluster-login`, `cluster-python-env`, `dataset-download`, `run-autonomously`, `cluster-onboarding`, `slurm-preflight`), linked into `~/.agents/skills/` |
+| [skills/](skills/) | agent skills (`swarm`, `boost`, `arena`, `grill-me`, `env-deploy`, `env-add-cluster`, `slurm-jobs`, `cluster-login`, `cluster-python-env`, `dataset-download`, `run-autonomously`, `cluster-onboarding`, `slurm-preflight`, `paper-writing`, `manuscript-swarm`, `pr-writing`), linked into `~/.agents/skills/` |
 | [bin/sjob](bin/sjob) | Slurm helper: `sjob alloc/run/shell/batch/chain/q/info/wait/cancel`; site values from `SJOB_*` vars |
-| [pi/agents/](pi/agents/) | pi subagent types (`scout` and `coder-fast` on Sonnet, `slurm-operator` and `coder-low` on Opus low, thinking overlays), copied into `~/.pi/agent/subagent-manager/agents/`; `/agents reload` in a running pi picks up changes |
-| [pi/prompts/fanout.md](pi/prompts/fanout.md) | `/fanout <task>`: plan, fan the parts out to parallel Sonnet workers in worktrees, merge, test once |
+| [pi/agents/](pi/agents/) | pi subagent types (inherit session model; `medium` thinking by default, `high` for `coder-high` and `breaker`), copied into `~/.pi/agent/subagent-manager/agents/`; `/agents reload` in a running pi picks up changes |
+| [pi/prompts/](pi/prompts/) | slash-command workflows: `/swarm`, `/boost` (`coder-high` → `breaker`), `/arena` (parallel candidates + cross-judge + graft), `/grill-me` (design interview → locked spec), `/run-autonomously` |
 | [pi/AGENTS.md](pi/AGENTS.md) | global pi instructions for orchestrating subagents (lanes, review loop, tests), linked to `~/.pi/agent/AGENTS.md` |
 | [bin/agent-lane](bin/agent-lane) | one git worktree per parallel agent: `agent-lane new/path/list/merge/rm` (lanes live in `<repo>/worktrees/`, excluded via `.git/info/exclude`) |
 
@@ -169,10 +169,9 @@ finish.
 
 | In the deck | Does |
 | --- | --- |
-| `C-h` `C-j` `C-k` `C-l` | move to the pane in that direction: list ↕ nvim ↕ shell down the left, `C-l` to pi, `C-h` from pi to the list. At an edge the key goes to the program (in pi `C-j`/`C-k` stay newline/kill line; in the shell `C-h`/`C-j`; `prefix C-k`/`prefix C-l` send those literally) |
+| `prefix h` `j` `k` `l` | move to the pane left / down / up / right (`prefix` is `C-s`, same as your tmux) |
 | `prefix e` | pi ↔ nvim |
 | `prefix z` | zoom the focused pane |
-| `prefix h` (or `prefix C-h`), … | send a literal `C-h`, … |
 | `prefix d`, `prefix g` | detach (closes the popup) |
 
 | Session list | Does |

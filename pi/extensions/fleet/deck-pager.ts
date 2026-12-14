@@ -451,7 +451,7 @@ export async function openPager(req: PagerRequest, style: ViewStyle, env: NodeJS
 	const enter = keys ? `⏎ ${req.enter}` : `q then ⏎ ${req.enter}`;
 	// The keys must show: the title gets what is left of the width.
 	const title = truncateToWidth(oneLine(req.title), Math.max(8, req.width - visibleWidth(enter) - 50), "…");
-	const prompt = `${lessPromptEscape(title)} · q/C-h back · ${lessPromptEscape(enter)} · / search ?e(END):%pB\\%.`;
+	const prompt = `${lessPromptEscape(title)} · q back · ${lessPromptEscape(enter)} · / search ?e(END):%pB\\%.`;
 	const panes = await deckPanes(env);
 	const holder = panes.find((p) => p.role === "preview" && !p.gone)?.pane ?? (await ensureHolder(env));
 	const show = showPaneArgs(panes, holder);
