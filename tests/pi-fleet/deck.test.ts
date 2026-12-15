@@ -370,6 +370,8 @@ test("deck.tmux.conf: options and keys (list-keys, show -gv)", { skip: skipTmux 
 			assert.match(prefix, new RegExp(`prefix\\s+${k}\\s+select-pane ${dir}`));
 			assert.doesNotMatch(prefix, new RegExp(`prefix\\s+C-${k}\\s`));
 		}
+		assert.match(prefix, /prefix\s+J\s+if-shell -F .*resize-pane -D 10.*@deck_list_height_pct.*@deck_nvim_height_pct/);
+		assert.match(prefix, /prefix\s+K\s+if-shell -F .*resize-pane -U 10.*@deck_list_height_pct.*@deck_nvim_height_pct/);
 		assert.match(prefix, /prefix\s+z\s+resize-pane -Z/);
 		assert.match(prefix, /prefix\s+g\s+detach-client/);
 		assert.match(prefix, /prefix\s+d\s+detach-client/);
@@ -613,6 +615,78 @@ test("resizing the deck client resizes every pool window in one tmux call", { sk
 	} finally {
 		d.close();
 		rmSync(wrapDir, { recursive: true, force: true });
+	}
+});
+
+test("prefix J/K resizes left-column panes vertically, sticks across SIGWINCH, and resizes pool nvim/term windows", { skip: skipTmux, timeout: 60_000 }, async () => {
+	const d = new Deck();
+	try {
+		d.start();
+		await d.open();
+		await d.open();
+		await d.attachDirect("h");
+		const poolMatchesSlots = () => {
+			const slot = d.slot();
+			const nvimSlot = d.nvimSlot();
+			const termSlot = d.termSlot();
+			const pool = d.panes().filter((p) => p.where.startsWith("pool:"));
+			const want = (role: string) => (role === "nvim" || role === "nvim-holder" ? nvimSlot : role === "term" || role === "term-holder" ? termSlot : slot);
+			return pool.every((p) => p.width === want(p.role).width && p.height === want(p.role).height);
+		};
+		await waitFor("initial pool sizes settled", poolMatchesSlots);
+
+		const list0 = d.list().height;
+		const nvim0 = d.nvimSlot().height;
+		const term0 = d.termSlot().height;
+
+		// In pane 0 (list): C-s J grows list by 10, shrinks nvim by 10.
+		d.tmux(["select-pane", "-t", "=deck:=deck.0"]);
+		d.tmux(["send-keys", "-t", "h", "C-s", "J"], "h");
+		await waitFor("list grew by 10", () => d.list().height === list0 + 10 && d.nvimSlot().height === nvim0 - 10);
+		await waitFor("pool nvim/term resized after list J", poolMatchesSlots);
+		// Must stick across SIGWINCH (applySizes must not snap back to 40/40/20).
+		process.kill(Number(d.tmux(["show", "-gv", "@deck_tui_pid"])), "SIGWINCH");
+		await sleep(200);
+		assert.equal(d.list().height, list0 + 10);
+		assert.equal(d.nvimSlot().height, nvim0 - 10);
+		assert.equal(d.termSlot().height, term0);
+
+		// In pane 2 (term): C-s K grows term by 10 (shrinking nvim, even below 10% of window height).
+		d.tmux(["select-pane", "-t", "=deck:=deck.2"]);
+		d.tmux(["send-keys", "-t", "h", "C-s", "K"], "h");
+		await waitFor("term grew after C-s K", () => d.termSlot().height === term0 + 10);
+		await waitFor("pool nvim/term resized after term K", poolMatchesSlots);
+		const afterK = { list: d.list().height, nvim: d.nvimSlot().height, term: d.termSlot().height };
+		process.kill(Number(d.tmux(["show", "-gv", "@deck_tui_pid"])), "SIGWINCH");
+		await sleep(200);
+		assert.deepEqual({ list: d.list().height, nvim: d.nvimSlot().height, term: d.termSlot().height }, afterK);
+
+		// Direct resize-pane (same hook path as mouse border drag on top of nvim): sticks across SIGWINCH and resizes pool.
+		d.tmux(["resize-pane", "-t", "=deck:=deck.0", "-U", "5"]);
+		await waitFor("list shrank by 5", () => d.list().height === afterK.list - 5 && d.nvimSlot().height === afterK.nvim + 5);
+		await waitFor("pool nvim/term resized after border drag", poolMatchesSlots);
+		const afterDrag = { list: d.list().height, nvim: d.nvimSlot().height, term: d.termSlot().height };
+		process.kill(Number(d.tmux(["show", "-gv", "@deck_tui_pid"])), "SIGWINCH");
+		await sleep(200);
+		assert.deepEqual({ list: d.list().height, nvim: d.nvimSlot().height, term: d.termSlot().height }, afterDrag);
+
+		// In pane 3 (pi, full height): C-s J is a no-op.
+		const pctsBefore = [d.tmux(["show", "-gv", "@deck_list_height_pct"]), d.tmux(["show", "-gv", "@deck_nvim_height_pct"])];
+		d.tmux(["select-pane", "-t", "=deck:=deck.3"]);
+		d.tmux(["send-keys", "-t", "h", "C-s", "J"], "h");
+		await sleep(200);
+		assert.deepEqual({ list: d.list().height, nvim: d.nvimSlot().height, term: d.termSlot().height }, afterDrag);
+		assert.deepEqual([d.tmux(["show", "-gv", "@deck_list_height_pct"]), d.tmux(["show", "-gv", "@deck_nvim_height_pct"])], pctsBefore);
+
+		// Zoomed pane 0: C-s K is a no-op and does not clobber stored percentages.
+		d.tmux(["select-pane", "-t", "=deck:=deck.0"]);
+		d.tmux(["resize-pane", "-Z", "-t", "=deck:=deck.0"]);
+		d.tmux(["send-keys", "-t", "h", "C-s", "K"], "h");
+		await sleep(200);
+		assert.equal(d.tmux(["display-message", "-p", "-t", "=deck:=deck", "#{window_zoomed_flag}"]), "1");
+		assert.deepEqual([d.tmux(["show", "-gv", "@deck_list_height_pct"]), d.tmux(["show", "-gv", "@deck_nvim_height_pct"])], pctsBefore);
+	} finally {
+		d.close();
 	}
 });
 

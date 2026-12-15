@@ -170,6 +170,7 @@ finish.
 | In the deck | Does |
 | --- | --- |
 | `prefix h` `j` `k` `l` | move to the pane left / down / up / right (`prefix` is `C-s`, same as your tmux) |
+| `prefix J` `K` | resize the left-column panes vertically by 10 lines (same as your tmux) |
 | `prefix e` | pi ↔ nvim |
 | `prefix z` | zoom the focused pane |
 | `prefix d`, `prefix g` | detach (closes the popup) |

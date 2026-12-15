@@ -469,7 +469,12 @@ export function slotSizeFor(windowWidth: number, windowHeight: number, pct: numb
 
 function parsePct(value: string | undefined, fallback = DEFAULT_LIST_PCT): number {
 	const n = Number(value);
-	return value && Number.isFinite(n) && n >= 10 && n <= 90 ? Math.round(n) : fallback;
+	return value && Number.isFinite(n) && n >= 10 && n <= 90 ? n : fallback;
+}
+
+function parseHeightPct(value: string | undefined, fallback: number): number {
+	const n = Number(value);
+	return value && Number.isFinite(n) && n > 0 && n < 100 ? n : fallback;
 }
 
 /** The slot a role is shown in (pool windows of that role are kept at its size). */
@@ -495,10 +500,10 @@ export interface ApplySizesResult {
 	resized: number;
 }
 
-const SIZE_READ = "#{@deck_list_pct}\t#{@deck_list_height_pct}\t#{@deck_nvim_height_pct}\t#{window_width}\t#{window_height}\t#{pane_width}\t#{pane_height}\t#{window_zoomed_flag}\t#{window_panes}";
+const SIZE_READ = "#{@deck_list_pct}\t#{@deck_list_height_pct}\t#{@deck_nvim_height_pct}\t#{window_width}\t#{window_height}\t#{pane_width}\t#{pane_height}\t#{window_zoomed_flag}\t#{window_panes}\t#{@deck_win_size}";
 
 function sizesOf(pct: string, hpct: string, npct: string, w: string, h: string): DeckSizes {
-	return deckSizesFor(Number(w), Number(h), parsePct(pct), parsePct(hpct, DEFAULT_LIST_HEIGHT_PCT), parsePct(npct, DEFAULT_NVIM_HEIGHT_PCT));
+	return deckSizesFor(Number(w), Number(h), parsePct(pct), parseHeightPct(hpct, DEFAULT_LIST_HEIGHT_PCT), parseHeightPct(npct, DEFAULT_NVIM_HEIGHT_PCT));
 }
 
 /**
@@ -524,14 +529,15 @@ export async function applySizes(env: NodeJS.ProcessEnv = process.env): Promise<
 		return undefined;
 	}
 	const [head, nvimH, defaultSize, ...windows] = out.split("\n");
-	const [pctS, hpctS, npctS, wS, hS, listW, listH, zoomed, count] = head.split("\t");
+	const [pctS, hpctS, npctS, wS, hS, listW, listH, zoomed, count, winSize] = head.split("\t");
 	const sizes = sizesOf(pctS, hpctS, npctS, wS, hS);
-	const cmds: string[][] = [];
+	const paneCmds: string[][] = [];
 	if (zoomed !== "1" && count === "4") {
-		if (Number(listW) !== sizes.list.width) cmds.push(["resize-pane", "-t", LIST_TARGET, "-x", String(sizes.list.width)]);
-		if (Number(listH) !== sizes.list.height) cmds.push(["resize-pane", "-t", LIST_TARGET, "-y", String(sizes.list.height)]);
-		if (Number(nvimH) !== sizes.nvim.height || Number(listH) !== sizes.list.height) cmds.push(["resize-pane", "-t", NVIM_SLOT_TARGET, "-y", String(sizes.nvim.height)]);
+		if (Number(listW) !== sizes.list.width) paneCmds.push(["resize-pane", "-t", LIST_TARGET, "-x", String(sizes.list.width)]);
+		if (Number(listH) !== sizes.list.height) paneCmds.push(["resize-pane", "-t", LIST_TARGET, "-y", String(sizes.list.height)]);
+		if (Number(nvimH) !== sizes.nvim.height || Number(listH) !== sizes.list.height) paneCmds.push(["resize-pane", "-t", NVIM_SLOT_TARGET, "-y", String(sizes.nvim.height)]);
 	}
+	const cmds: string[][] = paneCmds.length ? [["set-option", "-g", "@deck_applying_sizes", "1"], ...paneCmds, ["set-option", "-gu", "@deck_applying_sizes"]] : [];
 	const size = `${sizes.pi.width}x${sizes.pi.height}`;
 	if (defaultSize !== size) cmds.push(["set-option", "-t", POOL_TARGET, "default-size", size]);
 	let resized = 0;
@@ -542,9 +548,12 @@ export async function applySizes(env: NodeJS.ProcessEnv = process.env): Promise<
 		cmds.push(["resize-window", "-t", id, "-x", String(want.width), "-y", String(want.height)]);
 		resized++;
 	}
+	const changed = cmds.length > 0;
+	const curWinSize = `${wS}x${hS}`;
+	if (winSize !== curWinSize) cmds.push(["set-option", "-g", "@deck_win_size", curWinSize]);
 	if (!cmds.length) return { changed: false, slot: sizes.pi, nvim: sizes.nvim, term: sizes.term, resized: 0 };
 	await deckTmux(chain(cmds), env);
-	return { changed: true, slot: sizes.pi, nvim: sizes.nvim, term: sizes.term, resized };
+	return { changed, slot: sizes.pi, nvim: sizes.nvim, term: sizes.term, resized };
 }
 
 /** The slot sizes as the layout is now (computed from the deck window). */
@@ -669,8 +678,8 @@ export async function ensureLayout(env: NodeJS.ProcessEnv = process.env): Promis
 	if (!inWindow.length) throw new Error("deck: no deck window");
 	const opts = (await deckTmux(["show-options", "-gqv", "@deck_list_pct", ";", "show-options", "-gqv", "@deck_list_height_pct", ";", "show-options", "-gqv", "@deck_nvim_height_pct"], env).catch(() => "")).split("\n");
 	const pct = parsePct(opts[0]);
-	const hpct = parsePct(opts[1], DEFAULT_LIST_HEIGHT_PCT);
-	const npct = parsePct(opts[2], DEFAULT_NVIM_HEIGHT_PCT);
+	const hpct = parseHeightPct(opts[1], DEFAULT_LIST_HEIGHT_PCT);
+	const npct = parseHeightPct(opts[2], DEFAULT_NVIM_HEIGHT_PCT);
 	const toPool = async (ps: DeckPane[]) => {
 		for (const p of ps) {
 			await deckTmux(["break-pane", "-d", "-s", p.pane, "-t", POOL_TARGET, ";", "set-option", "-w", "-t", p.pane, "window-size", "manual"], env);
@@ -694,7 +703,7 @@ export async function ensureLayout(env: NodeJS.ProcessEnv = process.env): Promis
 	const add = async (name: SlotName, target: string, dir: "-h" | "-v", size: number, full = false) => {
 		const h = HOLDERS[name];
 		const holder = panes.find((p) => p.role === h.role && p.sessionName === POOL_SESSION);
-		const flags = ["-d", dir, ...(full ? ["-f"] : []), "-l", `${Math.max(1, Math.min(99, size))}%`];
+		const flags = ["-d", dir, ...(full ? ["-f"] : []), "-l", `${Math.max(1, Math.min(99, Math.round(size)))}%`];
 		if (holder) await deckTmux(["join-pane", ...flags, "-s", holder.pane, "-t", target], env);
 		else {
 			const spawn = holderSpawn(name, env);

@@ -56,6 +56,7 @@ inside tmux in a popup). These keys run `~/env/bin/pi-fleet` and
 | Keys (in the deck, prefix `Ctrl+s` too) | Does |
 | --- | --- |
 | `prefix h` `j` `k` `l` | move to the pane left / down / up / right (same as your tmux) |
+| `prefix J` `K` | resize the left-column panes vertically by 10 lines (same as your tmux) |
 | `prefix e` | focus pi ↔ nvim |
 | `prefix z` | zoom / unzoom the pane |
 | `prefix d`, `prefix g` (or `Ctrl+c` in the list) | detach (closes the popup; the deck keeps running) |
