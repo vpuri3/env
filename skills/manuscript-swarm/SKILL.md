@@ -47,6 +47,7 @@ Before spawning writing subagents, the coordinator creates and freezes:
 - **Parallel dispatch:** Spawn all independent writing, bibliography, and plotting subagents with `wait: false` in one batch, then collect results as they complete.
 
 ## 4. Integration, Build, and Review
-1. **Build locally on the server** (TinyTeX / `latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex`). Never rely on Overleaf.
+1. **Build locally** (TinyTeX / `latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex`; on macOS, `~/Library/TinyTeX/bin/universal-darwin`). Recompile after every edit; never rely on Overleaf.
 2. **Log audit:** Grep `main.log` for `undefined|multiply defined|Overfull|LaTeX Warning|Package natbib Warning` and fix all broken refs/citations.
-3. **Consistency & review pass:** Spawn a `reviewer` subagent to audit claims vs. source numbers, notation consistency across subfiles, page budget (e.g., 8-page ICML limit), and double-blind compliance.
+3. **Visual & PDF hygiene check:** Render touched pages/figures to PNG and inspect them to catch tiny downscaled fonts (draw `figure*` at native ~7.5 in width, not 12+ in), wrapped equation numbers, colliding subplot labels, mathtext glyph glitches (`\` in `cmr10`), floats landing in the wrong section, and accidental macOS Preview `/Rotate` saves before committing `main.pdf`.
+4. **Consistency & review pass:** Spawn a `reviewer` subagent to audit claims vs. source numbers, average vs. peak headline claims, explicit transposes, notation consistency across subfiles, page budget (e.g., 8-page ICML limit), and double-blind compliance.
