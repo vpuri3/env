@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# cluster-sync: fast rsync of a local Mac repo working tree to one or more clusters.
+#
+# Usage:
+#   cluster-sync <cluster|all> <project> [--dry-run] [--delete]
+#
+# Reads SSH_HOST and PY_WD from ~/.config/env/clusters/<cluster>.sh.
+# Projects resolve under $LOCAL_PROJECTS_DIR (default: ~/python) or an explicit path.
+set -euo pipefail
+
+die() { printf 'cluster-sync: %s\n' "$*" >&2; exit 1; }
+usage() {
+    printf 'usage: cluster-sync <cluster|all> <project> [--dry-run] [--delete]\n' >&2
+    printf '  clusters: nrt, pdx, ... (from ~/.config/env/clusters/<name>.sh)\n' >&2
+    printf '  projects: physicsnemo-runner, NeuralPDESpeedrun.py, or path\n' >&2
+    exit 2
+}
+
+[ $# -ge 2 ] || usage
+target="$1"; shift
+project="$1"; shift
+
+dry_run=0
+do_delete=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run|-n) dry_run=1; shift ;;
+        --delete) do_delete=1; shift ;;
+        -h|--help) usage ;;
+        *) die "unknown option: $1" ;;
+    esac
+done
+
+# Resolve local project directory
+if [ -d "$project" ]; then
+    local_dir=$(cd "$project" && pwd -P)
+    proj_name=$(basename "$local_dir")
+elif [ -d "${LOCAL_PROJECTS_DIR:-$HOME/python}/$project" ]; then
+    local_dir=$(cd "${LOCAL_PROJECTS_DIR:-$HOME/python}/$project" && pwd -P)
+    proj_name=$(basename "$local_dir")
+else
+    die "local project not found: $project (checked . and ${LOCAL_PROJECTS_DIR:-$HOME/python})"
+fi
+
+# Resolve cluster list
+clusters=()
+if [ "$target" = "all" ]; then
+    # Default active clusters (override with CLUSTER_SYNC_ALL="nrt pdx ...")
+    read -r -a clusters <<< "${CLUSTER_SYNC_ALL:-nrt pdx}"
+else
+    IFS=',' read -r -a clusters <<< "$target"
+fi
+
+rsync_opts=(
+    -az --stats
+    --exclude '.git/'
+    --exclude '.venv/'
+    --exclude 'venv/'
+    --exclude 'data/'
+    --exclude 'out/'
+    --exclude 'run/'
+    --exclude 'worktrees/'
+    --exclude '__pycache__/'
+    --exclude '*.pyc'
+    --exclude '.pytest_cache/'
+    --exclude '.mypy_cache/'
+    --exclude '.ruff_cache/'
+    --exclude '*.egg-info/'
+    --exclude '.DS_Store'
+)
+[ "$dry_run" -eq 1 ] && rsync_opts+=(--dry-run -v)
+[ "$do_delete" -eq 1 ] && rsync_opts+=(--delete)
+
+sync_one() {
+    local c="$1"
+    local cfg="$HOME/.config/env/clusters/$c.sh"
+    [ -f "$cfg" ] || die "no cluster config: $cfg"
+    local SSH_HOST="" PY_WD="" STORAGE_DIR=""
+    # shellcheck disable=SC1090
+    . "$cfg"
+    [ -n "$SSH_HOST" ] || die "SSH_HOST not set in $cfg"
+    [ -n "$PY_WD" ] || die "PY_WD not set in $cfg"
+
+    local remote_dir="$PY_WD/$proj_name"
+    printf '== syncing %s -> %s:%s\n' "$proj_name" "$SSH_HOST" "$remote_dir"
+    rsync "${rsync_opts[@]}" "$local_dir/" "$SSH_HOST:$remote_dir/"
+}
+
+for c in "${clusters[@]}"; do
+    sync_one "$c"
+done

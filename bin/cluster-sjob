@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# cluster-sjob: run `sjob ...` on a remote cluster with ~/.config/env/cluster.md loaded.
+#
+# Usage:
+#   cluster-sjob <cluster> <sjob args...>
+#   cluster-sjob pdx ls
+#   cluster-sjob nrt pool status /scratch/fsw/.../my_pool
+set -euo pipefail
+
+[ $# -ge 2 ] || { printf 'usage: cluster-sjob <cluster> <sjob args...>\n' >&2; exit 2; }
+cluster="$1"; shift
+exec "$(dirname "$0")/cluster-run" "$cluster" - -- sjob "$@"

@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# cluster-run: run a command on a cluster inside $PY_WD/<project> with
+# ~/.config/env/cluster.md (SJOB_*) automatically loaded.
+#
+# Usage:
+#   cluster-run <cluster> <project> [--sync] [--] <command...>
+#   cluster-run <cluster> - [--] <command...>     # run in $PY_WD
+set -euo pipefail
+
+die() { printf 'cluster-run: %s\n' "$*" >&2; exit 1; }
+usage() {
+    printf 'usage: cluster-run <cluster> <project|-> [--sync] [--] <command...>\n' >&2
+    exit 2
+}
+
+[ $# -ge 3 ] || usage
+cluster="$1"; shift
+project="$1"; shift
+
+do_sync=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --sync) do_sync=1; shift ;;
+        --) shift; break ;;
+        -h|--help) usage ;;
+        *) break ;;
+    esac
+done
+[ $# -ge 1 ] || usage
+
+cfg="$HOME/.config/env/clusters/$cluster.sh"
+[ -f "$cfg" ] || die "no cluster config: $cfg"
+SSH_HOST="" PY_WD=""
+# shellcheck disable=SC1090
+. "$cfg"
+[ -n "$SSH_HOST" ] || die "SSH_HOST not set in $cfg"
+[ -n "$PY_WD" ] || die "PY_WD not set in $cfg"
+
+if [ "$project" = "-" ]; then
+    remote_dir="$PY_WD"
+else
+    if [ "$do_sync" -eq 1 ]; then
+        "$(dirname "$0")/cluster-sync" "$cluster" "$project"
+    fi
+    remote_dir="$PY_WD/$(basename "$project")"
+fi
+
+# Build properly escaped remote command
+cmd_str=""
+for arg in "$@"; do
+    cmd_str+="$(printf '%q ' "$arg")"
+done
+
+ssh "$SSH_HOST" 'bash -ls' <<EOF
+set -e
+if [ -f "\$HOME/.config/env/cluster.md" ]; then
+    eval "\$(sed -n '/^\`\`\`bash/,/^\`\`\`/{/^\`\`\`/d;p}' "\$HOME/.config/env/cluster.md")"
+fi
+cd $(printf '%q' "$remote_dir")
+exec $cmd_str
+EOF
