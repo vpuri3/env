@@ -128,6 +128,7 @@ if [ -n "${CACHE_ROOT:-}" ]; then
     export WANDB_DATA_DIR="$CACHE_ROOT/wandb-data"
     export CUDA_CACHE_PATH="$CACHE_ROOT/nv"
     export UV_PYTHON_INSTALL_DIR="$CACHE_ROOT/uv-python"
+    export npm_config_cache="$CACHE_ROOT/npm"
     # HF_HOME moves with XDG_CACHE_HOME; keep the login token in home, since
     # project dirs are often group-readable.
     export HF_TOKEN_PATH="$HOME/.config/huggingface/token"
