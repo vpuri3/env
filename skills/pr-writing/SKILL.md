@@ -33,3 +33,6 @@ description: Style guide for technical writing and PRs. Use when authoring or ed
 - Never assume green CI means multi-GPU ran: many repos skip multi-GPU CI jobs by default unless specifically triggered. Check whether the multi-GPU jobs actually executed (not `skipped`).
 - Re-run multi-GPU tests after **any** code edit on a shared path (even a small lint/import cleanup); never carry over stale results from an earlier commit.
 - In the PR's **Tests** section, report only tests verified on the current head SHA (including rank count and flags).
+
+## Triggering CI (`copy-pr-bot`)
+- On NVIDIA GitHub repos gated by `copy-pr-bot` (e.g. `NVIDIA/physicsnemo`, `NVIDIA/physicsnemo-core`), after pushing commits to a PR, automatically post `/ok to test <full-40-char-sha>` (`gh pr comment <N> --repo <owner>/<repo> --body "/ok to test <full-40-char-sha>"`) without asking the user. Always use the **full 40-character commit SHA** (an abbreviated SHA fails with `copy-pr-bot` error E2).

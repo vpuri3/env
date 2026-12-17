@@ -243,3 +243,7 @@ no filler, no repeated numbers, tables for benchmarks. It also defines:
   multi-GPU behavior or speedups, run the relevant multi-GPU tests on the final commit before
   pushing or finalizing (do not assume CI ran them if multi-GPU CI jobs were skipped, and do
   not reuse stale test results after any code edit).
+- **CI trigger (`copy-pr-bot`):** after pushing commits to a PR on an NVIDIA GitHub repo gated
+  by `copy-pr-bot` (e.g. `NVIDIA/physicsnemo`, `NVIDIA/physicsnemo-core`), automatically comment
+  `/ok to test <full-40-char-sha>` on the PR without asking the user (always use the full
+  40-character SHA; abbreviated SHAs fail with `copy-pr-bot` error E2).
