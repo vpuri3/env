@@ -772,14 +772,17 @@ relocate_pi_agent() {
         info "copied settings.json to $PI_AGENT_DIR/settings.json"
     fi
     if [ -d "$old_dir/sessions" ]; then
-        while IFS= read -r -d '' src; do
-            rel="${src#"$old_dir/sessions/"}"
-            dst="$PI_AGENT_DIR/sessions/$rel"
-            if [ ! -e "$dst" ]; then
-                mkdir -p "$(dirname "$dst")"
-                cp -p "$src" "$dst" 2>/dev/null || cp "$src" "$dst"
-            fi
-        done < <(find "$old_dir/sessions" -type f -print0)
+        mkdir -p "$PI_AGENT_DIR/sessions"
+        (cd "$old_dir/sessions" && find . -type d -exec mkdir -p "$PI_AGENT_DIR/sessions/{}" \;)
+        find "$old_dir/sessions" -type f -print0 \
+            | xargs -0 -P 16 -I{} sh -c '
+                src="$1"; old="$2"; dst_root="$3"
+                rel="${src#"$old/"}"
+                dst="$dst_root/$rel"
+                if [ ! -e "$dst" ]; then
+                    cp -p "$src" "$dst" 2>/dev/null || cp "$src" "$dst"
+                fi
+            ' _ {} "$old_dir/sessions" "$PI_AGENT_DIR/sessions"
     fi
 }
 
