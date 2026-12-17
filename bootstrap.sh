@@ -717,7 +717,7 @@ write_local_config() {
 # Relocates ~/env onto $TOOLS_ROOT_VALUE/env behind a ~/env symlink so scripts
 # and git operations stay off slow NFS $HOME on clusters.
 relocate_env_repo() {
-    local target_dir
+    local target_dir stage_dir migrating_dir
     if [ -z "$TOOLS_ROOT_VALUE" ]; then
         return 0
     fi
@@ -731,9 +731,15 @@ relocate_env_repo() {
             warn "$target_dir already exists; leaving ~/env in place"
             return 0
         fi
-        mv "$HOME/env" "$target_dir"
+        stage_dir="$TOOLS_ROOT_VALUE/env.tmp.$$"
+        migrating_dir="$HOME/.env.migrating.$$"
+        cp -a "$HOME/env" "$stage_dir"
+        mv "$stage_dir" "$target_dir"
+        mv "$HOME/env" "$migrating_dir"
         ln -s "$target_dir" "$HOME/env"
         ENV_REPO_DIR="$target_dir"
+        cd "$target_dir"
+        rm -rf "$migrating_dir" 2>/dev/null || warn "remove $migrating_dir after bootstrap exits"
         info "moved ~/env to $target_dir and linked ~/env -> $target_dir"
     fi
 }
@@ -756,7 +762,7 @@ relocate_pi_agent() {
     fi
     for f in auth.json models.json; do
         if [ -f "$old_dir/$f" ] && { [ ! -e "$PI_AGENT_DIR/$f" ] || [ "$old_dir/$f" -nt "$PI_AGENT_DIR/$f" ]; }; then
-            cp -p "$old_dir/$f" "$PI_AGENT_DIR/$f" 2>/dev/null || cp "$old_dir/$f" "$PI_AGENT_DIR/$f"
+            (umask 077; cp -p "$old_dir/$f" "$PI_AGENT_DIR/$f" 2>/dev/null || cp "$old_dir/$f" "$PI_AGENT_DIR/$f")
             chmod 600 "$PI_AGENT_DIR/$f"
             info "synced $f to $PI_AGENT_DIR/$f"
         fi
@@ -2011,7 +2017,11 @@ install_pi_packages() {
     else
         pi_env=(PI_CODING_AGENT_DIR="$PI_AGENT_DIR")
     fi
-    installed=$(env "${pi_env[@]}" "$pi_bin" list 2>/dev/null || true)
+    if [ -d "$PI_AGENT_DIR/npm/node_modules" ]; then
+        installed=$(env "${pi_env[@]}" "$pi_bin" list 2>/dev/null || true)
+    else
+        installed=""
+    fi
     while IFS= read -r spec || [ -n "$spec" ]; do
         case "$spec" in ''|'#'*) continue ;; esac
         if printf '%s\n' "$installed" | grep -Fqx "  $spec"; then

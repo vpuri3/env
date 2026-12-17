@@ -171,9 +171,11 @@ git -C "$local_home/env" commit -q -m "add stub bootstrap"
 git -C "$local_home/env" push -q origin main
 
 real_git=$(command -v git)
+git_clone_log="$work/git-clone.log"
 cat > "$fresh_bin/git" <<EOF
 #!/bin/sh
 if [ "\$1" = clone ]; then
+    printf '%s\n' "\$*" >> "$git_clone_log"
     exec "$real_git" clone "$work/origin.git" "\$3"
 fi
 exec "$real_git" "\$@"
@@ -186,6 +188,38 @@ check "remote_script cloned into TOOLS_ROOT/env" [ -d "$remote_tools/env/.git" ]
 check "remote_script set TOOLS_ROOT mode 700" [ "$(mode_of "$remote_tools")" = 700 ]
 check "remote_script linked ~/env -> TOOLS_ROOT/env" [ "$(readlink "$fresh_remote/env")" = "$remote_tools/env" ]
 check "remote_script executed bootstrap.sh" grep -Fq "ran-bootstrap:$fresh_remote/env/bootstrap.sh" "$fresh_remote/bootstrap.ran"
+
+# Pre-existing TOOLS_ROOT/env/.git with missing ~/env: links without re-cloning.
+relink_remote="$work/relink-remote"
+mkdir -p "$relink_remote"
+: > "$git_clone_log"
+HOME="$relink_remote" PATH="$fresh_bin:$PATH" bash -c "$remote_cmd" >/dev/null 2>&1
+check "remote_script links pre-existing TOOLS_ROOT/env without cloning" [ ! -s "$git_clone_log" ]
+check "remote_script linked ~/env -> pre-existing TOOLS_ROOT/env" [ "$(readlink "$relink_remote/env")" = "$remote_tools/env" ]
+check "remote_script ran bootstrap after relinking" grep -Fq "ran-bootstrap:$relink_remote/env/bootstrap.sh" "$relink_remote/bootstrap.ran"
+
+# Existing real ~/env directory with no TOOLS_ROOT/env yet: stage-copy migrates
+# before executing bootstrap.sh and cleans up .env.migrating.*.
+migrate_remote="$work/migrate-remote"
+migrate_tools="$work/migrate-tools"
+mkdir -p "$migrate_remote"
+cp -a "$local_home/env" "$migrate_remote/env"
+cat > "$local_home/.config/env/clusters/migratetools.sh" <<EOF
+SSH_HOST=migrate1
+MACHINE=migrate
+PY_WD=$remote_storage/work
+STORAGE_DIR=$remote_storage
+TOOLS_ROOT=$migrate_tools
+EOF
+: > "$bootstrap_env_log"
+HOME="$local_home" PATH="$stub_bin:$PATH" "$repo/bin/env-deploy" migratetools >/dev/null 2>&1
+migrate_cmd=$(cat "$bootstrap_env_log")
+HOME="$migrate_remote" PATH="$fresh_bin:$PATH" bash -c "$migrate_cmd" >/dev/null 2>&1
+check "remote_script migrated real ~/env to TOOLS_ROOT/env" [ -d "$migrate_tools/env/.git" ]
+check "remote_script set migrated TOOLS_ROOT mode 700" [ "$(mode_of "$migrate_tools")" = 700 ]
+check "remote_script linked migrated ~/env -> TOOLS_ROOT/env" [ "$(readlink "$migrate_remote/env")" = "$migrate_tools/env" ]
+check "remote_script cleaned up .env.migrating.*" sh -c 'set -- "$1"/.env.migrating.*; [ ! -e "$1" ]' _ "$migrate_remote"
+check "remote_script ran bootstrap after migration" grep -Fq "ran-bootstrap:$migrate_remote/env/bootstrap.sh" "$migrate_remote/bootstrap.ran"
 
 printf 'env_deploy_test: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

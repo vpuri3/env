@@ -207,16 +207,27 @@ if [ "$(cd "$repo" && git rev-parse HEAD)" != "$(cd "$repo" && git rev-parse "or
 fi
 
 remote_script='set -e
-if [ ! -d "$HOME/env/.git" ]; then
-    if [ -n "${ENV_STORAGE_DIR:-}" ] && [ ! -e "$HOME/env" ] && [ ! -L "$HOME/env" ]; then
-        tools_root="${ENV_TOOLS_ROOT:-$ENV_STORAGE_DIR/.local}"
+if [ -n "${ENV_STORAGE_DIR:-}" ]; then
+    tools_root="${ENV_TOOLS_ROOT:-$ENV_STORAGE_DIR/.local}"
+    if [ -d "$HOME/env" ] && [ ! -L "$HOME/env" ] && [ ! -e "$tools_root/env" ]; then
         mkdir -p "$tools_root"
-        chmod 700 "$tools_root"
-        git clone https://github.com/vpuri3/env.git "$tools_root/env"
+        if [ -O "$tools_root" ]; then chmod 700 "$tools_root"; fi
+        cp -a "$HOME/env" "$tools_root/env.tmp.$$"
+        mv "$tools_root/env.tmp.$$" "$tools_root/env"
+        mv "$HOME/env" "$HOME/.env.migrating.$$"
         ln -s "$tools_root/env" "$HOME/env"
-    else
-        git clone https://github.com/vpuri3/env.git "$HOME/env"
+        rm -rf "$HOME/.env.migrating.$$"
+    elif [ ! -e "$HOME/env" ] && [ ! -L "$HOME/env" ]; then
+        mkdir -p "$tools_root"
+        if [ -O "$tools_root" ]; then chmod 700 "$tools_root"; fi
+        if [ ! -d "$tools_root/env/.git" ]; then
+            git clone https://github.com/vpuri3/env.git "$tools_root/env"
+        fi
+        ln -s "$tools_root/env" "$HOME/env"
     fi
+fi
+if [ ! -d "$HOME/env/.git" ]; then
+    git clone https://github.com/vpuri3/env.git "$HOME/env"
 fi
 cd "$HOME/env"
 git fetch -q origin

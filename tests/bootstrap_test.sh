@@ -331,6 +331,7 @@ check "bootstrap with ENV_TOOLS_ROOT override" bootstrap "$home" ENV_PY_WD="$sto
 check "ENV_TOOLS_ROOT recorded" grep -Fqx "ENV_TOOLS_ROOT='$tools_custom'" "$home/.config/env/local.sh"
 check "TOOLS_ROOT uses ENV_TOOLS_ROOT" grep -Fqx "TOOLS_ROOT='$tools_custom'" "$home/.config/env/local.sh"
 check "~/env relocated to custom TOOLS_ROOT/env" [ "$(readlink "$home/env")" = "$tools_custom/env" ]
+check "no migrating dir left behind after relocate_env_repo" sh -c 'set -- "$1"/.env.migrating.*; [ ! -e "$1" ]' _ "$home"
 check "auth.json synced to pi-agent" cmp -s "$home/.pi/agent/auth.json" "$tools_custom/pi-agent/auth.json"
 mode=$(stat -c %a "$tools_custom/pi-agent/auth.json" 2>/dev/null || stat -f %Lp "$tools_custom/pi-agent/auth.json")
 check "auth.json is mode 600" [ "$mode" = 600 ]
@@ -352,6 +353,33 @@ check "newer models.json synced" grep -Fq '{"v":2}' "$tools_custom/pi-agent/mode
 mode=$(stat -c %a "$tools_custom/pi-agent/models.json" 2>/dev/null || stat -f %Lp "$tools_custom/pi-agent/models.json")
 check "re-synced models.json is mode 600" [ "$mode" = 600 ]
 check "existing settings.json not overwritten" grep -Fq '"custom":true' "$tools_custom/pi-agent/settings.json"
+
+# install_pi_packages must install packages when $PI_AGENT_DIR/npm/node_modules is
+# absent (e.g. migrated settings.json), and skip already-listed ones once present.
+cat > "$tools_custom/bin/pi" <<'STUB'
+#!/bin/sh
+case "$1" in
+    list)
+        while IFS= read -r spec || [ -n "$spec" ]; do
+            case "$spec" in ''|'#'*) continue ;; esac
+            printf '  %s\n' "$spec"
+        done < "$HOME/env/pi/packages.txt"
+        ;;
+    install)
+        printf '%s|%s\n' "$PI_CODING_AGENT_DIR" "$2" >> "$HOME/pi-install.log"
+        ;;
+esac
+STUB
+chmod +x "$tools_custom/bin/pi"
+check "--only install-pi installs packages when npm/node_modules is absent" \
+    run_in_home "$home" -- bash "$home/env/bootstrap.sh" --defaults --only install-pi </dev/null >/dev/null
+first_pkg=$(awk 'NF && $0 !~ /^#/ { print; exit }' "$home/env/pi/packages.txt")
+check "pi install ran with PI_CODING_AGENT_DIR for packages.txt" grep -Fqx "$tools_custom/pi-agent|$first_pkg" "$home/pi-install.log"
+rm -f "$home/pi-install.log"
+mkdir -p "$tools_custom/pi-agent/npm/node_modules"
+check "--only install-pi skips listed packages once npm/node_modules exists" \
+    run_in_home "$home" -- bash "$home/env/bootstrap.sh" --defaults --only install-pi </dev/null >/dev/null
+check "pi install not called when packages are already installed" is_absent "$home/pi-install.log"
 
 home=$(new_home tools-rel-bad)
 check "rejects relative ENV_TOOLS_ROOT" bash -c "! env -i HOME='$home' PATH='$base_path' SHELL='$SHELL' ENV_BOOTSTRAP_TEST=1 ENV_PY_WD='$work/fsw-bad' ENV_STORAGE_DIR='$work/fsw-bad' ENV_TOOLS_ROOT='rel/tools' bash '$home/env/bootstrap.sh' --defaults --skip-installs </dev/null >/dev/null 2>&1"
