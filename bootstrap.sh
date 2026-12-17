@@ -1122,6 +1122,11 @@ $source_line"
     if [ "$bashrc_loaded" = 0 ]; then
         profile_content="${profile_content:+$profile_content
 }"'if [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi'
+    elif [ -n "$TOOLS_ROOT_VALUE" ]; then
+        # Ubuntu's ~/.profile prepends ~/bin and ~/.local/bin after sourcing
+        # ~/.bashrc; re-apply vars.sh so $TOOLS_ROOT/bin stays first on PATH.
+        profile_content="${profile_content:+$profile_content
+}"'if [ -f "$HOME/env/vars.sh" ]; then . "$HOME/env/vars.sh"; fi'
     fi
     write_managed_block "$HOME/.bash_profile" bottom \
         "${profile_content:-# ~/.bashrc is already loaded above.}"
@@ -1972,7 +1977,7 @@ maybe_install_pi() {
             && (
                 unset PI_CODING_AGENT_DIR
                 export HOME="$fake_home"
-                export PATH="$LOCAL_BIN:$fake_home/.local/bin:$PATH"
+                export PATH="$LOCAL_BIN:$fake_home/.local/bin:/usr/local/bin:/usr/bin:/bin"
                 export XDG_CACHE_HOME="$fake_home/.cache"
                 export XDG_CONFIG_HOME="$fake_home/.config"
                 export XDG_DATA_HOME="$fake_home/.local/share"
