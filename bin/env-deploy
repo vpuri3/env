@@ -22,6 +22,7 @@
 #   PY_WD=/lustre/...      project directory; `cdp` goes here
 #   STORAGE_DIR=/lustre/...  personal storage; caches go to $STORAGE_DIR/cache
 #   CACHE_ROOT=            optional override for the cache directory
+#   TOOLS_ROOT=            optional override for tools dir (default $STORAGE_DIR/.local)
 #   GIT_NAME=, GIT_EMAIL=  optional git identity defaults (default: Vedant Puri,
 #                          vedantpuri@gmail.com); a cluster that already has
 #                          user.name / user.email keeps them
@@ -64,7 +65,7 @@ done
 
 config="$HOME/.config/env/clusters/$cluster.sh"
 [ -f "$config" ] || die "no $config"
-SSH_HOST="" MACHINE="" MACHINE_NAMES="" PY_WD="" STORAGE_DIR="" CACHE_ROOT=""
+SSH_HOST="" MACHINE="" MACHINE_NAMES="" PY_WD="" STORAGE_DIR="" CACHE_ROOT="" TOOLS_ROOT=""
 GIT_NAME="" GIT_EMAIL=""
 # shellcheck disable=SC1090
 . "$config"
@@ -112,7 +113,8 @@ if [ "$mode" = probe ]; then
         pubkey=$(awk '{ print $2 }' "$key")
     fi
     check_paths="$PY_WD"
-    for p in "$STORAGE_DIR" "$CACHE_ROOT"; do
+    for p in "$STORAGE_DIR" "$CACHE_ROOT" "$TOOLS_ROOT"; do
+        [ -n "$p" ] || continue
         case " $check_paths " in
             *" $p "*) ;;
             *) check_paths="$check_paths $p" ;;
@@ -206,7 +208,15 @@ fi
 
 remote_script='set -e
 if [ ! -d "$HOME/env/.git" ]; then
-    git clone https://github.com/vpuri3/env.git "$HOME/env"
+    if [ -n "${ENV_STORAGE_DIR:-}" ] && [ ! -e "$HOME/env" ] && [ ! -L "$HOME/env" ]; then
+        tools_root="${ENV_TOOLS_ROOT:-$ENV_STORAGE_DIR/.local}"
+        mkdir -p "$tools_root"
+        chmod 700 "$tools_root"
+        git clone https://github.com/vpuri3/env.git "$tools_root/env"
+        ln -s "$tools_root/env" "$HOME/env"
+    else
+        git clone https://github.com/vpuri3/env.git "$HOME/env"
+    fi
 fi
 cd "$HOME/env"
 git fetch -q origin
@@ -235,7 +245,7 @@ fi
 
 remote_env="ENV_BRANCH=$(q "$branch") ENV_MACHINE=$(q "$MACHINE") ENV_MACHINE_NAMES=$(q "$MACHINE_NAMES")"
 remote_env="$remote_env ENV_PY_WD=$(q "$PY_WD")"
-remote_env="$remote_env ENV_STORAGE_DIR=$(q "$STORAGE_DIR") ENV_CACHE_ROOT=$(q "$CACHE_ROOT")"
+remote_env="$remote_env ENV_STORAGE_DIR=$(q "$STORAGE_DIR") ENV_CACHE_ROOT=$(q "$CACHE_ROOT") ENV_TOOLS_ROOT=$(q "$TOOLS_ROOT")"
 remote_env="$remote_env ENV_GIT_NAME=$(q "$GIT_NAME") ENV_GIT_EMAIL=$(q "$GIT_EMAIL")"
 remote_env="$remote_env ENV_PI_DEFAULT_PROVIDER=$(q "$PI_DEFAULT_PROVIDER") ENV_PI_DEFAULT_MODEL=$(q "$PI_DEFAULT_MODEL")"
 

@@ -84,6 +84,19 @@ path_prepend "$HOME/bin"
 path_prepend "$HOME/.local/bin"
 export PATH
 
+if [ -n "${TOOLS_ROOT:-}" ]; then
+    export TOOLS_ROOT
+    export PI_CODING_AGENT_DIR="${PI_CODING_AGENT_DIR:-$TOOLS_ROOT/pi-agent}"
+    export PI_FLEET_NODE="${PI_FLEET_NODE:-$TOOLS_ROOT/bin/node}"
+    export PI_FLEET_BIN="${PI_FLEET_BIN:-$TOOLS_ROOT/env/bin/pi-fleet}"
+    export PI_FLEET_DECK_CONF="${PI_FLEET_DECK_CONF:-$TOOLS_ROOT/env/pi/deck.tmux.conf}"
+    export PI_FLEET_CACHE_DIR="${PI_FLEET_CACHE_DIR:-$TOOLS_ROOT/cache/pi-fleet}"
+    export PI_FLEET_STATE_DIR="${PI_FLEET_STATE_DIR:-$TOOLS_ROOT/state/pi-fleet}"
+    path_prepend "$TOOLS_ROOT/env/bin"
+    path_prepend "$TOOLS_ROOT/bin"
+    export PATH
+fi
+
 ###
 ### Prompt
 ###

@@ -210,6 +210,11 @@ check "~/.gitconfig is a real file" is_real_file "$home/.gitconfig"
 check "~/.ssh/config is a real file" is_real_file "$home/.ssh/config"
 check "PY_WD recorded" grep -Fqx "export PY_WD='$home/python'" "$home/.config/env/local.sh"
 check "no CACHE_ROOT when PY_WD is in home" bash -c "! grep -q CACHE_ROOT '$home/.config/env/local.sh'"
+check "no TOOLS_ROOT when PY_WD is in home" bash -c "! grep -q TOOLS_ROOT '$home/.config/env/local.sh'"
+check "~/env stays a real directory when STORAGE_DIR is unset" sh -c '[ -d "$1" ] && [ ! -L "$1" ]' _ "$home/env"
+check "no ~/.pi/agent/skills symlink when STORAGE_DIR is unset" is_absent "$home/.pi/agent/skills"
+out=$(noninteractive_probe "$home" 'printf "%s|%s|%s|%s|%s|%s|%s" "${TOOLS_ROOT:-}" "${PI_CODING_AGENT_DIR:-}" "${PI_FLEET_NODE:-}" "${PI_FLEET_BIN:-}" "${PI_FLEET_DECK_CONF:-}" "${PI_FLEET_CACHE_DIR:-}" "${PI_FLEET_STATE_DIR:-}"')
+check "TOOLS_ROOT and PI_* vars unset when STORAGE_DIR is unset" [ "$out" = "||||||" ]
 
 prompt_var=PS1
 [ "$shell_name" = zsh ] && prompt_var=PROMPT
@@ -279,8 +284,22 @@ check "MACHINE from env-deploy" grep -Fqx "MACHINE='dfw'" "$home/.config/env/loc
 check "PY_WD from env-deploy" grep -Fqx "export PY_WD='$work/fsw/projects/vpuri'" "$home/.config/env/local.sh"
 check "STORAGE_DIR recorded" grep -Fqx "export STORAGE_DIR='$storage'" "$home/.config/env/local.sh"
 check "CACHE_ROOT under STORAGE_DIR" grep -Fqx "CACHE_ROOT='$storage/cache'" "$home/.config/env/local.sh"
+check "TOOLS_ROOT under STORAGE_DIR" grep -Fqx "TOOLS_ROOT='$storage/.local'" "$home/.config/env/local.sh"
+mode=$(stat -c %a "$storage/.local" 2>/dev/null || stat -f %Lp "$storage/.local")
+check "TOOLS_ROOT dir is private (700)" [ "$mode" = 700 ]
+mode=$(stat -c %a "$storage/.local/pi-agent" 2>/dev/null || stat -f %Lp "$storage/.local/pi-agent")
+check "pi-agent dir is private (700)" [ "$mode" = 700 ]
+check "TOOLS_ROOT subdirs created" sh -c '[ -d "$1/bin" ] && [ -d "$1/pi-agent" ] && [ -d "$1/cache/pi-fleet" ] && [ -d "$1/state/pi-fleet" ]' _ "$storage/.local"
+check "~/env relocated to TOOLS_ROOT/env" [ "$(readlink "$home/env")" = "$storage/.local/env" ]
+check "TOOLS_ROOT/env is a real directory" sh -c '[ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/bootstrap.sh" ]' _ "$storage/.local/env"
+check "pi keybindings linked into TOOLS_ROOT/pi-agent" [ "$(readlink "$storage/.local/pi-agent/keybindings.json")" = "$storage/.local/env/pi/keybindings.json" ]
+check "pi skills linked into TOOLS_ROOT/pi-agent" [ "$(readlink "$storage/.local/pi-agent/skills")" = "$storage/.local/env/skills" ]
 out=$(noninteractive_probe "$home" 'printf "%s" "$XDG_CACHE_HOME"')
 check "caches exported under STORAGE_DIR" [ "$out" = "$storage/cache" ]
+out=$(noninteractive_probe "$home" 'printf "%s|%s|%s|%s|%s|%s|%s" "$TOOLS_ROOT" "$PI_CODING_AGENT_DIR" "$PI_FLEET_NODE" "$PI_FLEET_BIN" "$PI_FLEET_DECK_CONF" "$PI_FLEET_CACHE_DIR" "$PI_FLEET_STATE_DIR"')
+check "vars.sh exports TOOLS_ROOT and PI_* vars" [ "$out" = "$storage/.local|$storage/.local/pi-agent|$storage/.local/bin/node|$storage/.local/env/bin/pi-fleet|$storage/.local/env/pi/deck.tmux.conf|$storage/.local/cache/pi-fleet|$storage/.local/state/pi-fleet" ]
+out=$(noninteractive_probe "$home" 'printf "%s" "$PATH"')
+check "PATH order puts TOOLS_ROOT/bin then TOOLS_ROOT/env/bin ahead of ~/.local/bin and ~/bin" bash -c 'case "$1" in "$2/bin:$2/env/bin:$3/.local/bin:$3/bin:"*) exit 0;; esac; exit 1' _ "$out" "$storage/.local" "$home"
 check "~/.cursor-server moved to STORAGE_DIR" [ "$(readlink "$home/.cursor-server")" = "$storage/.cursor-server" ]
 check "~/.cursor-server contents kept" [ -f "$storage/.cursor-server/bin/server" ]
 check "~/.vscode-server kept in STORAGE_DIR" [ "$(readlink "$home/.vscode-server")" = "$storage/.vscode-server" ]
@@ -293,6 +312,49 @@ out=$(run_in_home "$home" SLURM_JOB_ID=1 -- "$shell_name" -c ". \"\$HOME/$rc\"; 
 check "prompt names the node inside a Slurm job" [ "$out" = "dfw:$(hostname -s)" ]
 check "re-run with new env-deploy PY_WD" bootstrap "$home" ENV_MACHINE=dfw ENV_PY_WD="$work/fsw/projects2/vpuri" ENV_STORAGE_DIR="$storage"
 check "env-deploy PY_WD replaces the saved one" grep -Fqx "export PY_WD='$work/fsw/projects2/vpuri'" "$home/.config/env/local.sh"
+check "re-run keeps ~/env symlink to TOOLS_ROOT/env" [ "$(readlink "$home/env")" = "$storage/.local/env" ]
+
+###
+### TOOLS_ROOT override and relocate_pi_agent
+###
+home=$(new_home tools-custom)
+storage="$work/fsw-custom/users/vpuri"
+tools_custom="$work/fsw-custom/tools"
+mkdir -p "$home/.pi/agent/sessions/proj" "$tools_custom/pi-agent/sessions/proj"
+printf '{"token":"a1"}\n' > "$home/.pi/agent/auth.json"
+printf '{"v":1}\n' > "$home/.pi/agent/models.json"
+printf '{"custom":true}\n' > "$home/.pi/agent/settings.json"
+printf 'old-s1\n' > "$home/.pi/agent/sessions/proj/s1.jsonl"
+printf 'old-s2\n' > "$home/.pi/agent/sessions/proj/s2.jsonl"
+printf 'keep-s1\n' > "$tools_custom/pi-agent/sessions/proj/s1.jsonl"
+check "bootstrap with ENV_TOOLS_ROOT override" bootstrap "$home" ENV_PY_WD="$storage" ENV_STORAGE_DIR="$storage" ENV_TOOLS_ROOT="$tools_custom"
+check "ENV_TOOLS_ROOT recorded" grep -Fqx "ENV_TOOLS_ROOT='$tools_custom'" "$home/.config/env/local.sh"
+check "TOOLS_ROOT uses ENV_TOOLS_ROOT" grep -Fqx "TOOLS_ROOT='$tools_custom'" "$home/.config/env/local.sh"
+check "~/env relocated to custom TOOLS_ROOT/env" [ "$(readlink "$home/env")" = "$tools_custom/env" ]
+check "auth.json synced to pi-agent" cmp -s "$home/.pi/agent/auth.json" "$tools_custom/pi-agent/auth.json"
+mode=$(stat -c %a "$tools_custom/pi-agent/auth.json" 2>/dev/null || stat -f %Lp "$tools_custom/pi-agent/auth.json")
+check "auth.json is mode 600" [ "$mode" = 600 ]
+check "models.json synced to pi-agent" cmp -s "$home/.pi/agent/models.json" "$tools_custom/pi-agent/models.json"
+mode=$(stat -c %a "$tools_custom/pi-agent/models.json" 2>/dev/null || stat -f %Lp "$tools_custom/pi-agent/models.json")
+check "models.json is mode 600" [ "$mode" = 600 ]
+check "settings.json copied to pi-agent" grep -Fq '"custom":true' "$tools_custom/pi-agent/settings.json"
+check "missing session copied to pi-agent" cmp -s "$home/.pi/agent/sessions/proj/s2.jsonl" "$tools_custom/pi-agent/sessions/proj/s2.jsonl"
+check "existing session in pi-agent not clobbered" grep -Fqx "keep-s1" "$tools_custom/pi-agent/sessions/proj/s1.jsonl"
+
+# Newer models.json in ~/.pi/agent (e.g. forwarded by env-deploy) syncs via --only pi,
+# while settings.json in pi-agent is not overwritten.
+printf '{"v":2}\n' > "$home/.pi/agent/models.json"
+touch -t 203001010000 "$home/.pi/agent/models.json"
+printf '{"custom":false}\n' > "$home/.pi/agent/settings.json"
+check "--only pi syncs newer models.json into TOOLS_ROOT/pi-agent" \
+    run_in_home "$home" -- bash "$home/env/bootstrap.sh" --defaults --only pi </dev/null >/dev/null
+check "newer models.json synced" grep -Fq '{"v":2}' "$tools_custom/pi-agent/models.json"
+mode=$(stat -c %a "$tools_custom/pi-agent/models.json" 2>/dev/null || stat -f %Lp "$tools_custom/pi-agent/models.json")
+check "re-synced models.json is mode 600" [ "$mode" = 600 ]
+check "existing settings.json not overwritten" grep -Fq '"custom":true' "$tools_custom/pi-agent/settings.json"
+
+home=$(new_home tools-rel-bad)
+check "rejects relative ENV_TOOLS_ROOT" bash -c "! env -i HOME='$home' PATH='$base_path' SHELL='$SHELL' ENV_BOOTSTRAP_TEST=1 ENV_PY_WD='$work/fsw-bad' ENV_STORAGE_DIR='$work/fsw-bad' ENV_TOOLS_ROOT='rel/tools' bash '$home/env/bootstrap.sh' --defaults --skip-installs </dev/null >/dev/null 2>&1"
 
 machine_in() {
     run_in_home "$1" -- "$shell_name" -c ". \"\$HOME/$rc\"; printf '%s' \"\$MACHINE\"" </dev/null 2>/dev/null

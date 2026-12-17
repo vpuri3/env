@@ -30,6 +30,11 @@ LEGACY_PY_WD=""
 ONLY_STEPS=""
 ONLY=0
 STEP_NAMES="dotfiles editors git ssh codex pi skills shell macos render install-nvim install-uv install-codex install-claude install-pi install-gh install-glab"
+TOOLS_ROOT_VALUE=""
+TOOLS_OVERRIDE_VALUE=""
+LOCAL_PREFIX="$HOME/.local"
+LOCAL_BIN="$LOCAL_PREFIX/bin"
+PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 
 usage() {
     cat << 'EOF'
@@ -203,6 +208,7 @@ ensure_backup_dir() {
 backup_destination() {
     local rel
     rel="${1#"$HOME"/}"
+    rel="${rel#/}"
     ensure_backup_dir
     mkdir -p "$BACKUP_DIR/$(dirname "$rel")"
     printf '%s\n' "$BACKUP_DIR/$rel"
@@ -305,7 +311,7 @@ points_into_repo() {
         return 1
     fi
     case "$(readlink "$1")" in
-        "$ENV_REPO_DIR"/*) return 0 ;;
+        "$ENV_REPO_DIR"/*|"$HOME/env"/*) return 0 ;;
     esac
     return 1
 }
@@ -511,8 +517,27 @@ configure_machine() {
     MACHINE_NAME="$ANSWER"
 }
 
+apply_tools_paths() {
+    LOCAL_PREFIX="${TOOLS_ROOT_VALUE:-$HOME/.local}"
+    LOCAL_BIN="$LOCAL_PREFIX/bin"
+    if [ -n "$TOOLS_ROOT_VALUE" ]; then
+        PI_AGENT_DIR="$TOOLS_ROOT_VALUE/pi-agent"
+        export PI_CODING_AGENT_DIR="$PI_AGENT_DIR"
+        if [ -L "$HOME/env" ] && [ "$(readlink "$HOME/env")" = "$TOOLS_ROOT_VALUE/env" ]; then
+            ENV_REPO_DIR="$TOOLS_ROOT_VALUE/env"
+        fi
+    else
+        PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+    fi
+    PATH="$LOCAL_BIN:$PATH"
+}
+
+is_stale_home_local() {
+    [ -n "$TOOLS_ROOT_VALUE" ] && [ -n "$1" ] && path_is_under "$1" "$HOME/.local"
+}
+
 configure_python() {
-    local current resolved home_resolved override uv_cache
+    local current resolved home_resolved override tools_override uv_cache
 
     # ENV_* values come from env-deploy on the Mac and take precedence.
     current="${ENV_PY_WD:-$(local_value PY_WD)}"
@@ -587,6 +612,41 @@ configure_python() {
     else
         UV_LINK_MODE_VALUE=""
     fi
+
+    # User-local tools, pi-agent, pi-fleet state/cache, and ~/env move off $HOME
+    # onto STORAGE_DIR when STORAGE_DIR is set (clusters with slow/small NFS homes).
+    TOOLS_OVERRIDE_VALUE=""
+    TOOLS_ROOT_VALUE=""
+    if [ -n "$STORAGE_DIR_VALUE" ]; then
+        tools_override="${ENV_TOOLS_ROOT:-$(local_value ENV_TOOLS_ROOT)}"
+        case "$tools_override" in
+            ""|/*) ;;
+            *) die "ENV_TOOLS_ROOT must be an absolute path: $tools_override" ;;
+        esac
+        TOOLS_OVERRIDE_VALUE="$tools_override"
+        if [ -n "$tools_override" ]; then
+            TOOLS_ROOT_VALUE="$tools_override"
+        else
+            TOOLS_ROOT_VALUE="$STORAGE_DIR_VALUE/.local"
+        fi
+        mkdir -p \
+            "$TOOLS_ROOT_VALUE/bin" \
+            "$TOOLS_ROOT_VALUE/pi-agent" \
+            "$TOOLS_ROOT_VALUE/cache/pi-fleet" \
+            "$TOOLS_ROOT_VALUE/state/pi-fleet"
+        if [ -O "$TOOLS_ROOT_VALUE" ]; then
+            chmod 700 "$TOOLS_ROOT_VALUE"
+        else
+            warn "$TOOLS_ROOT_VALUE is not owned by you; leaving its permissions unchanged"
+        fi
+        if [ -O "$TOOLS_ROOT_VALUE/pi-agent" ]; then
+            chmod 700 "$TOOLS_ROOT_VALUE/pi-agent"
+        else
+            warn "$TOOLS_ROOT_VALUE/pi-agent is not owned by you; leaving its permissions unchanged"
+        fi
+        info "tools: $TOOLS_ROOT_VALUE"
+    fi
+    apply_tools_paths
 }
 
 configure_julia() {
@@ -625,6 +685,12 @@ write_local_config() {
         if [ -n "$CACHE_ROOT_VALUE" ]; then
             printf 'CACHE_ROOT=%s\n' "$(shell_quote "$CACHE_ROOT_VALUE")"
         fi
+        if [ -n "$TOOLS_OVERRIDE_VALUE" ]; then
+            printf 'ENV_TOOLS_ROOT=%s\n' "$(shell_quote "$TOOLS_OVERRIDE_VALUE")"
+        fi
+        if [ -n "$TOOLS_ROOT_VALUE" ]; then
+            printf 'TOOLS_ROOT=%s\n' "$(shell_quote "$TOOLS_ROOT_VALUE")"
+        fi
         if [ -n "$UV_LINK_MODE_VALUE" ]; then
             printf 'export UV_LINK_MODE=%s\n' "$(shell_quote "$UV_LINK_MODE_VALUE")"
         fi
@@ -648,6 +714,69 @@ write_local_config() {
 ###
 ### dotfiles, git, ssh, shell startup
 ###
+# Relocates ~/env onto $TOOLS_ROOT_VALUE/env behind a ~/env symlink so scripts
+# and git operations stay off slow NFS $HOME on clusters.
+relocate_env_repo() {
+    local target_dir
+    if [ -z "$TOOLS_ROOT_VALUE" ]; then
+        return 0
+    fi
+    target_dir="$TOOLS_ROOT_VALUE/env"
+    if [ -L "$HOME/env" ] && [ "$(readlink "$HOME/env")" = "$target_dir" ]; then
+        ENV_REPO_DIR="$target_dir"
+        return 0
+    fi
+    if [ -d "$HOME/env" ] && [ ! -L "$HOME/env" ]; then
+        if [ -e "$target_dir" ]; then
+            warn "$target_dir already exists; leaving ~/env in place"
+            return 0
+        fi
+        mv "$HOME/env" "$target_dir"
+        ln -s "$target_dir" "$HOME/env"
+        ENV_REPO_DIR="$target_dir"
+        info "moved ~/env to $target_dir and linked ~/env -> $target_dir"
+    fi
+}
+
+# Syncs user data from ~/.pi/agent into $PI_AGENT_DIR when TOOLS_ROOT is set.
+# auth.json and models.json sync whenever the copy in ~/.pi/agent is missing in
+# $PI_AGENT_DIR or newer (so env-deploy's forwarded models.json always lands).
+relocate_pi_agent() {
+    local old_dir f src rel dst
+    if [ -z "$TOOLS_ROOT_VALUE" ]; then
+        return 0
+    fi
+    mkdir -p "$PI_AGENT_DIR"
+    if [ -O "$PI_AGENT_DIR" ]; then
+        chmod 700 "$PI_AGENT_DIR"
+    fi
+    old_dir="$HOME/.pi/agent"
+    if [ ! -d "$old_dir" ] || { [ -L "$old_dir" ] && [ "$(readlink "$old_dir")" = "$PI_AGENT_DIR" ]; }; then
+        return 0
+    fi
+    for f in auth.json models.json; do
+        if [ -f "$old_dir/$f" ] && { [ ! -e "$PI_AGENT_DIR/$f" ] || [ "$old_dir/$f" -nt "$PI_AGENT_DIR/$f" ]; }; then
+            cp -p "$old_dir/$f" "$PI_AGENT_DIR/$f" 2>/dev/null || cp "$old_dir/$f" "$PI_AGENT_DIR/$f"
+            chmod 600 "$PI_AGENT_DIR/$f"
+            info "synced $f to $PI_AGENT_DIR/$f"
+        fi
+    done
+    if [ -f "$old_dir/settings.json" ] && [ ! -e "$PI_AGENT_DIR/settings.json" ]; then
+        cp "$old_dir/settings.json" "$PI_AGENT_DIR/settings.json"
+        info "copied settings.json to $PI_AGENT_DIR/settings.json"
+    fi
+    if [ -d "$old_dir/sessions" ]; then
+        while IFS= read -r -d '' src; do
+            rel="${src#"$old_dir/sessions/"}"
+            dst="$PI_AGENT_DIR/sessions/$rel"
+            if [ ! -e "$dst" ]; then
+                mkdir -p "$(dirname "$dst")"
+                cp -p "$src" "$dst" 2>/dev/null || cp "$src" "$dst"
+            fi
+        done < <(find "$old_dir/sessions" -type f -print0)
+    fi
+}
+
 # Only files no tool writes back to are symlinked into the repo.
 link_dotfiles() {
     link_file "$ENV_REPO_DIR/bin" "$HOME/bin"
@@ -812,7 +941,7 @@ configure_skills() {
     for link in "$HOME"/.agents/skills/*; do
         if [ -L "$link" ] && [ ! -e "$link" ]; then
             case "$(readlink "$link")" in
-                "$ENV_REPO_DIR"/skills/*)
+                "$ENV_REPO_DIR"/skills/*|"$HOME/env"/skills/*)
                     rm -f "$link"
                     info "removed stale skill link $link"
                     ;;
@@ -824,12 +953,15 @@ configure_skills() {
 # pi rewrites settings.json (changelog version, saved model), so it is copied
 # once; keybindings and extensions are never written by pi and are linked.
 configure_pi() {
-    local agent_dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+    local agent_dir="${PI_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}}"
     link_file "$ENV_REPO_DIR/pi/keybindings.json" "$agent_dir/keybindings.json"
     link_file "$ENV_REPO_DIR/pi/extensions" "$agent_dir/extensions"
     link_file "$ENV_REPO_DIR/pi/prompts" "$agent_dir/prompts"
     # Global instructions pi loads in every project (subagent orchestration rules).
     link_file "$ENV_REPO_DIR/pi/AGENTS.md" "$agent_dir/AGENTS.md"
+    if [ -n "$TOOLS_ROOT_VALUE" ]; then
+        link_file "$ENV_REPO_DIR/skills" "$agent_dir/skills"
+    fi
     # Subagent types for pi-subagent-manager: full definitions (*.md) and settings
     # overlays (*.yml, e.g. thinkingLevel). It refuses symlinked agent files,
     # so copy them; a copy that differs from the repo is backed up and replaced.
@@ -1088,7 +1220,7 @@ nvim_is_supported() {
 install_neovim() {
     local archive_name install_root tmp_dir extracted_dir
 
-    install_root="$HOME/.local/neovim"
+    install_root="$LOCAL_PREFIX/neovim"
     case "$(uname -s):$(uname -m)" in
         Darwin:arm64) archive_name="nvim-macos-arm64.tar.gz" ;;
         Darwin:x86_64) archive_name="nvim-macos-x86_64.tar.gz" ;;
@@ -1097,8 +1229,8 @@ install_neovim() {
         *) warn "no Neovim build for $(uname -s) $(uname -m)"; return 1 ;;
     esac
 
-    mkdir -p "$HOME/.local/bin"
-    tmp_dir=$(mktemp -d "$HOME/.local/.nvim-install.XXXXXX")
+    mkdir -p "$LOCAL_BIN"
+    tmp_dir=$(mktemp -d "$LOCAL_PREFIX/.nvim-install.XXXXXX")
     if ! download_to "https://github.com/neovim/neovim/releases/download/$NVIM_VERSION/$archive_name" "$tmp_dir/$archive_name" \
         || ! tar -C "$tmp_dir" -xzf "$tmp_dir/$archive_name"; then
         warn "Neovim download failed; keeping the current install"
@@ -1117,7 +1249,7 @@ install_neovim() {
         mv "$install_root" "$tmp_dir/previous"
     fi
     mv "$extracted_dir" "$install_root"
-    ln -sfn "$install_root/bin/nvim" "$HOME/.local/bin/nvim"
+    ln -sfn "$install_root/bin/nvim" "$LOCAL_BIN/nvim"
     rm -rf "$tmp_dir"
     hash -r
     info "installed Neovim $NVIM_VERSION in $install_root"
@@ -1125,7 +1257,13 @@ install_neovim() {
 
 # Prints the version of the tree-sitter CLI on PATH (e.g. 0.27.2), or nothing.
 tree_sitter_version() {
-    tree-sitter --version 2>/dev/null | sed -n '1s/^tree-sitter \([0-9][0-9.]*\).*/\1/p' || true
+    local ts_bin
+    ts_bin=$(command -v tree-sitter 2>/dev/null || true)
+    if is_stale_home_local "$ts_bin"; then
+        return 0
+    fi
+    [ -n "$ts_bin" ] || return 0
+    "$ts_bin" --version 2>/dev/null | sed -n '1s/^tree-sitter \([0-9][0-9.]*\).*/\1/p' || true
 }
 
 # nvim-treesitter (main branch) builds parsers with tree-sitter CLI 0.26.1+.
@@ -1150,8 +1288,8 @@ install_tree_sitter() {
         *) warn "no tree-sitter build for $(uname -s) $(uname -m)"; return 1 ;;
     esac
 
-    mkdir -p "$HOME/.local/bin"
-    tmp_dir=$(mktemp -d "$HOME/.local/.tree-sitter-install.XXXXXX")
+    mkdir -p "$LOCAL_BIN"
+    tmp_dir=$(mktemp -d "$LOCAL_PREFIX/.tree-sitter-install.XXXXXX")
     if ! download_to "https://github.com/tree-sitter/tree-sitter/releases/download/$TREE_SITTER_VERSION/$asset" "$tmp_dir/tree-sitter.gz" \
         || ! gunzip "$tmp_dir/tree-sitter.gz"; then
         warn "tree-sitter download failed"
@@ -1164,10 +1302,10 @@ install_tree_sitter() {
         rm -rf "$tmp_dir"
         return 1
     fi
-    mv "$tmp_dir/tree-sitter" "$HOME/.local/bin/tree-sitter"
+    mv "$tmp_dir/tree-sitter" "$LOCAL_BIN/tree-sitter"
     rm -rf "$tmp_dir"
     hash -r
-    info "installed tree-sitter $TREE_SITTER_VERSION in ~/.local/bin"
+    info "installed tree-sitter $TREE_SITTER_VERSION in $LOCAL_BIN"
 }
 
 # Installs plugins (packer, configured in nvim/lua/nvconf/packer.lua) and
@@ -1218,27 +1356,30 @@ setup_neovim_plugins() {
 }
 
 maybe_install_neovim() {
-    local local_nvim current nvim_bin
+    local local_nvim other_nvim current nvim_bin
 
-    local_nvim="$HOME/.local/neovim/bin/nvim"
+    local_nvim="$LOCAL_PREFIX/neovim/bin/nvim"
     current=$(nvim_version_of "$local_nvim")
     if [ -n "$current" ]; then
         if [ "v$current" = "$NVIM_VERSION" ]; then
-            info "Neovim $NVIM_VERSION already installed in ~/.local/neovim"
+            info "Neovim $NVIM_VERSION already installed in $LOCAL_PREFIX/neovim"
         elif ask_yes_no "Switch user-local Neovim from v$current to $NVIM_VERSION?" y; then
             install_neovim || true
         fi
-    elif command -v nvim >/dev/null 2>&1; then
-        current=$(nvim_version_of "$(command -v nvim)")
-        if nvim_is_supported "$current"; then
-            if ask_yes_no "Neovim v$current found at $(command -v nvim). Also install $NVIM_VERSION in ~/.local/neovim?" n; then
+    else
+        other_nvim=$(command -v nvim 2>/dev/null || true)
+        if [ -n "$other_nvim" ] && ! is_stale_home_local "$other_nvim"; then
+            current=$(nvim_version_of "$other_nvim")
+            if nvim_is_supported "$current"; then
+                if ask_yes_no "Neovim v$current found at $other_nvim. Also install $NVIM_VERSION in $LOCAL_PREFIX/neovim?" n; then
+                    install_neovim || true
+                fi
+            elif ask_yes_no "Neovim at $other_nvim is ${current:+v}${current:-not runnable}; the config needs 0.$NVIM_MIN_MINOR+. Install $NVIM_VERSION in $LOCAL_PREFIX/neovim?" y; then
                 install_neovim || true
             fi
-        elif ask_yes_no "Neovim at $(command -v nvim) is ${current:+v}${current:-not runnable}; the config needs 0.$NVIM_MIN_MINOR+. Install $NVIM_VERSION in ~/.local/neovim?" y; then
+        elif ask_yes_no "Install Neovim $NVIM_VERSION in $LOCAL_PREFIX/neovim?" y; then
             install_neovim || true
         fi
-    elif ask_yes_no "Install Neovim $NVIM_VERSION in ~/.local/neovim?" y; then
-        install_neovim || true
     fi
 
     nvim_bin=$(command -v nvim || true)
@@ -1253,13 +1394,16 @@ maybe_install_neovim() {
 }
 
 maybe_install_uv() {
-    if command -v uv >/dev/null 2>&1; then
-        info "uv found at $(command -v uv); skipping"
+    local uv_bin
+    uv_bin=$(command -v uv 2>/dev/null || true)
+    if [ -n "$uv_bin" ] && ! is_stale_home_local "$uv_bin"; then
+        info "uv found at $uv_bin; skipping"
         return 0
     fi
-    if ask_yes_no "Install uv in ~/.local/bin?" y; then
+    if ask_yes_no "Install uv in $LOCAL_BIN?" y; then
+        mkdir -p "$LOCAL_BIN"
         if ! curl -LsSf https://astral.sh/uv/install.sh \
-            | env UV_INSTALL_DIR="$HOME/.local/bin" UV_NO_MODIFY_PATH=1 sh; then
+            | env UV_INSTALL_DIR="$LOCAL_BIN" UV_NO_MODIFY_PATH=1 sh; then
             warn "uv install failed"
         fi
     fi
@@ -1267,15 +1411,23 @@ maybe_install_uv() {
 
 # Node.js 22.19+ (pi's minimum) is the one requirement for every npm-based
 # tool here (Codex CLI, pi, pi packages). This is the only place bootstrap
-# installs it, in ~/.local/node, and it asks at most once per run, so the tools
+# installs it, in $LOCAL_PREFIX/node, and it asks at most once per run, so the tools
 # share one install. Any node + npm already on PATH that is new enough is used.
 NODE_MIN_MAJOR=22
 NODE_MIN_MINOR=19
 NODE_STATE=""  # "", ok or unavailable
 
 node_is_supported() {
-    command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1 \
-        && node -e "const [a, b] = process.versions.node.split('.').map(Number); process.exit(a > $NODE_MIN_MAJOR || (a === $NODE_MIN_MAJOR && b >= $NODE_MIN_MINOR) ? 0 : 1)" >/dev/null 2>&1
+    local node_bin npm_bin
+    node_bin=$(command -v node 2>/dev/null || true)
+    npm_bin=$(command -v npm 2>/dev/null || true)
+    if [ -z "$node_bin" ] || [ -z "$npm_bin" ]; then
+        return 1
+    fi
+    if is_stale_home_local "$node_bin" || is_stale_home_local "$npm_bin"; then
+        return 1
+    fi
+    "$node_bin" -e "const [a, b] = process.versions.node.split('.').map(Number); process.exit(a > $NODE_MIN_MAJOR || (a === $NODE_MIN_MAJOR && b >= $NODE_MIN_MINOR) ? 0 : 1)" >/dev/null 2>&1
 }
 
 # ensure_node <what needs it>: succeeds when a supported node + npm is on PATH.
@@ -1288,7 +1440,7 @@ ensure_node() {
         return 1
     fi
     NODE_STATE=unavailable
-    if ! ask_yes_no "$1 needs Node.js $NODE_MIN_MAJOR.$NODE_MIN_MINOR+ and npm. Install Node.js LTS in ~/.local/node?" y; then
+    if ! ask_yes_no "$1 needs Node.js $NODE_MIN_MAJOR.$NODE_MIN_MINOR+ and npm. Install Node.js LTS in $LOCAL_PREFIX/node?" y; then
         return 1
     fi
     if ! install_nodejs_user_local; then
@@ -1296,7 +1448,7 @@ ensure_node() {
     fi
     hash -r
     if ! node_is_supported; then
-        warn "Node.js in ~/.local/node is not usable"
+        warn "Node.js in $LOCAL_PREFIX/node is not usable"
         return 1
     fi
     NODE_STATE=ok
@@ -1307,8 +1459,8 @@ install_nodejs_user_local() {
 
     os=$(uname -s | tr '[:upper:]' '[:lower:]')
     arch=$(uname -m)
-    install_root="$HOME/.local/node"
-    bin_dir="$HOME/.local/bin"
+    install_root="$LOCAL_PREFIX/node"
+    bin_dir="$LOCAL_BIN"
 
     case "$arch" in
         x86_64) node_arch="x64" ;;
@@ -1326,7 +1478,7 @@ install_nodejs_user_local() {
 
     archive_name="node-$version-$os-$node_arch.tar.xz"
     mkdir -p "$bin_dir"
-    tmp_dir=$(mktemp -d "$HOME/.local/.node-install.XXXXXX")
+    tmp_dir=$(mktemp -d "$LOCAL_PREFIX/.node-install.XXXXXX")
     if ! download_to "https://nodejs.org/dist/$version/$archive_name" "$tmp_dir/$archive_name" \
         || ! tar -C "$tmp_dir" -xf "$tmp_dir/$archive_name"; then
         rm -rf "$tmp_dir"
@@ -1352,11 +1504,13 @@ install_nodejs_user_local() {
 }
 
 maybe_install_codex() {
-    if command -v codex >/dev/null 2>&1; then
-        info "codex found at $(command -v codex); skipping"
+    local codex_bin npm_cache
+    codex_bin=$(command -v codex 2>/dev/null || true)
+    if [ -n "$codex_bin" ] && ! is_stale_home_local "$codex_bin"; then
+        info "codex found at $codex_bin; skipping"
         return 0
     fi
-    if ! ask_yes_no "Install OpenAI Codex CLI in ~/.local?" n; then
+    if ! ask_yes_no "Install OpenAI Codex CLI in $LOCAL_PREFIX?" n; then
         return 0
     fi
     if ! ensure_node "Codex CLI"; then
@@ -1364,8 +1518,16 @@ maybe_install_codex() {
         return 0
     fi
     # --prefix keeps the install out of whatever prefix owns node (Homebrew, IT).
-    if ! npm install -g --prefix "$HOME/.local" @openai/codex; then
-        warn "Codex CLI install failed"
+    npm_cache="${CACHE_ROOT_VALUE:-$LOCAL_PREFIX/cache}/npm"
+    if [ -n "$TOOLS_ROOT_VALUE" ] || [ -n "${CACHE_ROOT_VALUE:-}" ]; then
+        mkdir -p "$npm_cache"
+        if ! npm_config_cache="$npm_cache" npm install -g --prefix "$LOCAL_PREFIX" @openai/codex; then
+            warn "Codex CLI install failed"
+        fi
+    else
+        if ! npm install -g --prefix "$LOCAL_PREFIX" @openai/codex; then
+            warn "Codex CLI install failed"
+        fi
     fi
 }
 
@@ -1741,7 +1903,18 @@ install_julia() {
 # Installs the packages in pi/packages.txt that pi does not list yet. Needs pi
 # itself; package declarations land in pi's settings.json, which pi owns.
 find_pi() {
-    local managed="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/bin/pi"
+    local managed="${PI_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}}/bin/pi"
+    if [ -n "$TOOLS_ROOT_VALUE" ]; then
+        if [ -x "$LOCAL_BIN/pi" ]; then
+            printf '%s\n' "$LOCAL_BIN/pi"
+            return 0
+        fi
+        if [ -x "$managed" ]; then
+            printf '%s\n' "$managed"
+            return 0
+        fi
+        return 0
+    fi
     if command -v pi 2>/dev/null; then
         return 0
     fi
@@ -1762,18 +1935,18 @@ run_without_tty() {
     fi
 }
 
-# pi's official installer: a managed install under ~/.pi/agent, launched from
-# ~/.local/bin/pi and upgraded with `pi update`. Node.js comes first from
+# pi's official installer: a managed install under $PI_AGENT_DIR, launched from
+# $LOCAL_BIN/pi and upgraded with `pi update`. Node.js comes first from
 # ensure_node, because the installer would otherwise fetch its own copy, with
 # Homebrew, the system package manager as root, or into ~/.local/share/pi-node.
 maybe_install_pi() {
-    local pi_bin script
+    local pi_bin script fake_home npm_cache
     pi_bin=$(find_pi)
     if [ -n "$pi_bin" ]; then
         info "pi found at $pi_bin; skipping"
         return 0
     fi
-    if ! ask_yes_no "Install the pi coding agent in ~/.pi/agent?" y; then
+    if ! ask_yes_no "Install the pi coding agent in $PI_AGENT_DIR?" y; then
         return 0
     fi
     if ! ensure_node pi; then
@@ -1781,6 +1954,37 @@ maybe_install_pi() {
         return 0
     fi
     script=$(mktemp)
+    if [ -n "$TOOLS_ROOT_VALUE" ]; then
+        fake_home=$(mktemp -d "$LOCAL_PREFIX/.pi-install.XXXXXX")
+        mkdir -p "$fake_home/.local/bin" "$fake_home/.cache" "$fake_home/.config" "$fake_home/.local/share" "$fake_home/.local/state"
+        npm_cache="${CACHE_ROOT_VALUE:-$LOCAL_PREFIX/cache}/npm"
+        mkdir -p "$npm_cache"
+        if download_to https://pi.dev/install.sh "$script" \
+            && (
+                unset PI_CODING_AGENT_DIR
+                export HOME="$fake_home"
+                export PATH="$LOCAL_BIN:$fake_home/.local/bin:$PATH"
+                export XDG_CACHE_HOME="$fake_home/.cache"
+                export XDG_CONFIG_HOME="$fake_home/.config"
+                export XDG_DATA_HOME="$fake_home/.local/share"
+                export XDG_STATE_HOME="$fake_home/.local/state"
+                export npm_config_cache="$npm_cache"
+                run_without_tty sh "$script"
+            ) </dev/null 2>&1 | sed 's/^/  /' \
+            && [ -d "$fake_home/.pi/agent/bin" ] && [ -d "$fake_home/.pi/agent/install" ]; then
+            mkdir -p "$PI_AGENT_DIR" "$LOCAL_BIN"
+            rm -rf "$PI_AGENT_DIR/bin" "$PI_AGENT_DIR/install"
+            mv "$fake_home/.pi/agent/bin" "$PI_AGENT_DIR/bin"
+            mv "$fake_home/.pi/agent/install" "$PI_AGENT_DIR/install"
+            ln -sfn "$PI_AGENT_DIR/bin/pi" "$LOCAL_BIN/pi"
+            hash -r
+            info "installed pi in $PI_AGENT_DIR"
+        else
+            warn "pi install failed"
+        fi
+        rm -rf "$fake_home" "$script"
+        return 0
+    fi
     # ~/.local/bin leads PATH (see main), so the installer links pi there and
     # neither touches Homebrew's bin nor offers to edit shell rc files. Without
     # a terminal it skips its menus and its "Start pi now?" prompt.
@@ -1794,18 +1998,26 @@ maybe_install_pi() {
 }
 
 install_pi_packages() {
-    local pi_bin installed spec
+    local pi_bin installed spec npm_cache
+    local -a pi_env
     pi_bin=$(find_pi)
     if [ -z "$pi_bin" ]; then
         return 0
     fi
-    installed=$("$pi_bin" list 2>/dev/null || true)
+    npm_cache="${CACHE_ROOT_VALUE:-$LOCAL_PREFIX/cache}/npm"
+    if [ -n "$TOOLS_ROOT_VALUE" ] || [ -n "${CACHE_ROOT_VALUE:-}" ]; then
+        mkdir -p "$npm_cache"
+        pi_env=(PI_CODING_AGENT_DIR="$PI_AGENT_DIR" npm_config_cache="$npm_cache")
+    else
+        pi_env=(PI_CODING_AGENT_DIR="$PI_AGENT_DIR")
+    fi
+    installed=$(env "${pi_env[@]}" "$pi_bin" list 2>/dev/null || true)
     while IFS= read -r spec || [ -n "$spec" ]; do
         case "$spec" in ''|'#'*) continue ;; esac
         if printf '%s\n' "$installed" | grep -Fqx "  $spec"; then
             continue
         fi
-        if "$pi_bin" install "$spec" >/dev/null 2>&1; then
+        if env "${pi_env[@]}" "$pi_bin" install "$spec" >/dev/null 2>&1; then
             info "installed pi package $spec"
         else
             warn "could not install pi package $spec"
@@ -1836,7 +2048,7 @@ run_step() {
         git) configure_git ;;
         ssh) configure_ssh ;;
         codex) configure_codex ;;
-        pi) configure_pi ;;
+        pi) relocate_pi_agent; configure_pi ;;
         skills) configure_skills ;;
         shell) configure_shell_startup ;;
         macos) configure_macos ;;
@@ -1884,6 +2096,9 @@ main() {
     PATH="$HOME/.local/bin:$PATH"
 
     if [ "$ONLY" = 1 ]; then
+        TOOLS_ROOT_VALUE="${ENV_TOOLS_ROOT:-$(local_value TOOLS_ROOT)}"
+        CACHE_ROOT_VALUE="${ENV_CACHE_ROOT:-$(local_value CACHE_ROOT)}"
+        apply_tools_paths
         run_only_steps
         if [ -n "$BACKUP_DIR" ]; then
             info "Replaced files were saved in $BACKUP_DIR"
@@ -1899,6 +2114,7 @@ main() {
     configure_python
     configure_julia
     write_local_config
+    relocate_env_repo
 
     link_dotfiles
     configure_editors
@@ -1906,6 +2122,7 @@ main() {
     configure_git
     configure_ssh
     configure_codex
+    relocate_pi_agent
     configure_pi
     configure_skills
     configure_shell_startup

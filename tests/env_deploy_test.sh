@@ -131,6 +131,7 @@ check "parent traversal rejected" grep -Fq 'ignoring invalid path ../escape' "$e
 check "embedded .. rejected" grep -Fq 'ignoring invalid path .config/env/../escape' "$err"
 check "ENV_PI_DEFAULT_PROVIDER passed" grep -Fq 'ENV_PI_DEFAULT_PROVIDER=example-hub' "$bootstrap_env_log"
 check "ENV_PI_DEFAULT_MODEL passed" grep -Fq 'ENV_PI_DEFAULT_MODEL=example/model-1' "$bootstrap_env_log"
+check "ENV_TOOLS_ROOT forwarded (empty when unset)" grep -Fq "ENV_TOOLS_ROOT=''" "$bootstrap_env_log"
 
 # --defaults --only omits -t and forwards the flags to bootstrap.sh.
 : > "$ssh_log"
@@ -138,6 +139,53 @@ check "ENV_PI_DEFAULT_MODEL passed" grep -Fq 'ENV_PI_DEFAULT_MODEL=example/model
 HOME="$local_home" PATH="$stub_bin:$PATH" "$repo/bin/env-deploy" mycluster --defaults --only pi,skills >/dev/null 2>&1
 check "--defaults omits -t on ssh" bash -c "! grep -qE '(^| )-t( |$)' '$ssh_log'"
 check "--defaults --only forwarded" grep -Fq -- '_ --defaults --only pi\,skills' "$bootstrap_env_log"
+
+# TOOLS_ROOT in cluster config is forwarded as ENV_TOOLS_ROOT, and remote_script
+# clones directly into $TOOLS_ROOT/env with chmod 700 and a ~/env symlink.
+remote_storage="$work/remote-storage"
+remote_tools="$work/remote-custom-tools"
+cat > "$local_home/.config/env/clusters/customtools.sh" <<EOF
+SSH_HOST=custom1
+MACHINE=custom
+PY_WD=$remote_storage/work
+STORAGE_DIR=$remote_storage
+TOOLS_ROOT=$remote_tools
+EOF
+
+: > "$ssh_log"
+: > "$bootstrap_env_log"
+HOME="$local_home" PATH="$stub_bin:$PATH" "$repo/bin/env-deploy" customtools >/dev/null 2>&1
+check "ENV_TOOLS_ROOT forwarded from cluster config" grep -Fq "ENV_TOOLS_ROOT=$remote_tools" "$bootstrap_env_log"
+
+# Execute the captured remote_script against a fresh remote home (no ~/env yet)
+# using a stub git that clones from our local bare origin and a stub bootstrap.sh.
+fresh_remote="$work/fresh-remote"
+fresh_bin="$work/fresh-bin"
+mkdir -p "$fresh_remote" "$fresh_bin"
+cat > "$local_home/env/bootstrap.sh" <<'EOF'
+#!/bin/sh
+printf 'ran-bootstrap:%s\n' "$0" > "$HOME/bootstrap.ran"
+EOF
+git -C "$local_home/env" add bootstrap.sh
+git -C "$local_home/env" commit -q -m "add stub bootstrap"
+git -C "$local_home/env" push -q origin main
+
+real_git=$(command -v git)
+cat > "$fresh_bin/git" <<EOF
+#!/bin/sh
+if [ "\$1" = clone ]; then
+    exec "$real_git" clone "$work/origin.git" "\$3"
+fi
+exec "$real_git" "\$@"
+EOF
+chmod +x "$fresh_bin/git"
+
+remote_cmd=$(cat "$bootstrap_env_log")
+HOME="$fresh_remote" PATH="$fresh_bin:$PATH" bash -c "$remote_cmd" >/dev/null 2>&1
+check "remote_script cloned into TOOLS_ROOT/env" [ -d "$remote_tools/env/.git" ]
+check "remote_script set TOOLS_ROOT mode 700" [ "$(mode_of "$remote_tools")" = 700 ]
+check "remote_script linked ~/env -> TOOLS_ROOT/env" [ "$(readlink "$fresh_remote/env")" = "$remote_tools/env" ]
+check "remote_script executed bootstrap.sh" grep -Fq "ran-bootstrap:$fresh_remote/env/bootstrap.sh" "$fresh_remote/bootstrap.ran"
 
 printf 'env_deploy_test: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
