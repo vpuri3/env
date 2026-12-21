@@ -185,11 +185,22 @@ fan out what doesn't split.
   alerts DIR`, `sjob pool status DIR`, `--ack`), and never spawn a subagent to poll or babysit a
   running pool. Use `slurm-operator` only for bounded (< 15 min) noisy compute-node tasks
   (installs, cache builds, microbenchmarks, slow/multi-GPU `pytest`).
-- **No sparse whole-node tail allocations:** Never hold a whole 8-GPU node with most GPUs idle
-  (e.g., 1–3 busy / 5–7 idle). Cap a whole-node pool's `MAX_NODES` to avoid spawning a sparsely
-  filled tail node when existing nodes have free or soon-free slots; when a sweep's final tail has
-  `K <= 4` remaining runs and no whole-node slots, release the sparse 8-GPU node and finish the
-  tail on a fractional `SJOB_ALLOC_ARGS="--gpus=K"` allocation (or pool) instead.
+- **Zero idle GPUs (strict standing rule — user has been reprimanded for idle GPU-hours):**
+  1. **Match allocation size to active work:** Only request a whole 8-GPU node when you have a
+     full multiple of 8 ready items (`8, 16, 24, ...`). Never hold a whole 8-GPU node with idle
+     GPUs (e.g., 1–4 busy / 4–7 idle). For 1–4 GPU dev, tests, profiling, or sweep tails
+     (`K <= 4`), use a fractional `SJOB_ALLOC_ARGS="--gpus=K"` allocation or `sjob batch`
+     (auto-exits on completion) — or pad a wave to an exact multiple of 8 with useful runs
+     (extra seeds/controls).
+  2. **Release immediately when work finishes or pauses:** Never hold an interactive/dev or pool
+     allocation idle (>2 min) while writing code, waiting on reviews, or deciding next steps.
+     Prefer `sjob batch` for one-off runs. When stopping a pool (`sjob pool stop`), **always**
+     check `squeue -u "$USER"` and `scancel` any remaining pool allocations right away
+     (`sjob pool stop` stops the driver/watchdog without canceling live Slurm jobs). Set
+     `IDLE_RELEASE_MIN=2` on pools whenever possible.
+  3. **Verify GPU utilization within 2 min of launch:** Confirm every allocated GPU is actively
+     running (not stuck at `0%` in `init`). If any GPU hangs or a slow straggler leaves most of
+     an 8-GPU node idle, kill/cancel cleanly rather than burning idle GPU-hours.
 
 ### Fast GPU kernel-dev workflow (Triton / CUDA / performance tuning)
 
