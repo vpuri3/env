@@ -38,7 +38,7 @@ Before spawning writing subagents, the coordinator creates and freezes:
 - `PLAN.md` & `TODO.md` — page budget, ownership map, and open experiments/items.
 
 ## 3. Subagent Selection and Fan-Out
-- **Default writing agent:** `writer-fable` (inherits the session model at medium thinking; or `coder-low` if `writer-fable` is not yet registered in the active session).
+- **Default writing agent:** `writer` (session model Neon at medium thinking). **Never use `fable` / `writer-fable` for writing — always use Neon (`writer`).**
 - **Mandatory reading list in every subagent brief:**
   1. `~/env/skills/paper-writing/SKILL.md`
   2. `<manuscript>/AGENTS.md` and `<manuscript>/NOTES.md` (notation & label registry)

@@ -246,7 +246,9 @@ For usage and lookups on shared filesystems use `fast-du PATH... [--depth N --to
 
 For PR descriptions, technical notes and any technical prose, follow
 `~/.agents/skills/pr-writing/SKILL.md`: peer-engineer voice, straight into the mechanism,
-no filler, no repeated numbers, tables for benchmarks. It also defines:
+no filler, no repeated numbers, tables for benchmarks.
+- **Writing model (standing rule):** Never use `fable` / `writer-fable` for writing. Always use
+  `writer` on Neon (the session model) for all manuscript, PR, and technical writing. It also defines:
 - **Default PR diff annotations:** when opening or finalizing a PR, post one `COMMENT` review
   with brief inline comments on the non-test changes (never on tests unless asked), subject to
   any repo-specific rule that requires user OK before posting.
