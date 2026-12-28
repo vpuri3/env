@@ -31,6 +31,7 @@ Pick the workflow from the task shape automatically and load its `SKILL.md`:
 
 | Task shape | Workflow | When to use |
 | --- | --- | --- |
+| Manuscript prose, figures or page fitting | **`paper-writing`** (`~/env/skills/paper-writing/SKILL.md`) | Read project instructions and notes first. Use one `writer` for a correction; for parallel drafting use `~/env/skills/manuscript-swarm/SKILL.md` instead of coding lanes. |
 | Rough design or half-baked idea needing deep stress-testing | **`grill-me`** (`skills/grill-me/SKILL.md`, `/grill-me`) | Read codebase first, run 1–3 focused `ask_user_question` rounds down decision branches, output a compact Locked Spec before coding. |
 | Underspecified, high-stakes, or multi-lane task | **Scope-lock (`ask_user_question`)** | Before spawning workers, ask **one** batch of structured questions covering invariants, required checks, and **forbidden shortcuts** (what must not be weakened or skipped), then pass the locked spec verbatim into every worker brief. |
 | Separable parts with disjoint files, or unknown failure/flake | **`swarm` (partition / debug)** (`skills/swarm/SKILL.md`) | Parallel `agent-lane` worktrees, merge as each finishes, verify once. |
@@ -242,13 +243,26 @@ For usage and lookups on shared filesystems use `fast-du PATH... [--depth N --to
 `fast-find PATH... [--name GLOB --size +N --older-than DAYS -0]` (same compute-node rule; never plain
 `du` / `find` over big trees, never on the login node). Pipe `fast-find -0` into `xargs -0 fast-rm`.
 
+## Manuscript edits
+
+Treat a pasted PDF fragment plus a replacement as a targeted correction. For a larger
+review, pair each original sentence with its replacement under a stable number. Show
+figure proofs separately and wait for the author's choice. Keep approved reversions.
+Finish edits and figure exports before one coordinated build, then verify and reply
+briefly. Commit or push only when explicitly asked for that batch.
+
 ## PRs and technical writing
 
-For PR descriptions, technical notes and any technical prose, follow
+For PR descriptions, technical notes and other non-manuscript technical prose, follow
 `~/.agents/skills/pr-writing/SKILL.md`: peer-engineer voice, straight into the mechanism,
 no filler, no repeated numbers, tables for benchmarks.
 - **Writing model (standing rule):** Never use `fable` / `writer-fable` for writing. Always use
-  `writer` on Neon (the session model) for all manuscript, PR, and technical writing. It also defines:
+  `writer` on Neon (the session model) for all manuscript, PR, and technical writing.
+- **Math in chat (standing rule):** Never paste raw LaTeX (`\frac`, `\sum_{j=1}^N`,
+  `\underbrace`, etc.) into terminal chat messages — it is unreadable in plain text. Use
+  clean pseudocode-style math (`y[i] = sum_m W_dec[i, m] * (S[m].T @ q_tilde[m, i])`) for
+  inline explanations, or render a quick PDF and display it with `render` when communicating
+  complex equations.
 - **Default PR diff annotations:** when opening or finalizing a PR, post one `COMMENT` review
   with brief inline comments on the non-test changes (never on tests unless asked), subject to
   any repo-specific rule that requires user OK before posting.

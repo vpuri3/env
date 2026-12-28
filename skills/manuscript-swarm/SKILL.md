@@ -5,7 +5,7 @@ description: Multi-agent manuscript authoring workflow for parallel LaTeX drafti
 
 # Multi-Agent Manuscript Workflow (Swarm Pattern)
 
-When drafting or restructuring a conference manuscript, decompose the project so many parallel subagents can write simultaneously without file conflicts.
+Use one `writer` for a targeted correction. For a larger draft or restructuring, split independent sections among writers. Follow `paper-writing` for pasted corrections, numbered reviews and figure proofs.
 
 ## 1. Modular Directory Layout (No Monolithic `main.tex`)
 Break `main.tex` into a thin driver that `\input`s fine-grained subfiles grouped by section and appendix:
@@ -43,11 +43,12 @@ Before spawning writing subagents, the coordinator creates and freezes:
   1. `~/env/skills/paper-writing/SKILL.md`
   2. `<manuscript>/AGENTS.md` and `<manuscript>/NOTES.md` (notation & label registry)
   3. The exact source notes / data files for that subagent's assigned section.
-- **Disjoint file ownership:** List the exact files each subagent may write; forbid touching `main.tex` or sibling files.
+- **Disjoint file ownership:** List the exact files each subagent may write; forbid touching `main.tex` or sibling files. Include the last approved wording or design, protected explanations and floats, and whether the request is for a proof or an edit. Assign the coordinator sole ownership of the integrated PDF.
+- **No implicit commits:** Unless the user requests commits, have parallel writers return proposed text or standalone proofs for one integrator to apply. Don't use a lane workflow that requires commits. A previous request to push does not authorize the next one.
 - **Parallel dispatch:** Spawn all independent writing, bibliography, and plotting subagents with `wait: false` in one batch, then collect results as they complete.
 
 ## 4. Integration, Build, and Review
-1. **Build locally** (TinyTeX / `latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex`; on macOS, `~/Library/TinyTeX/bin/universal-darwin`). Recompile after every edit; never rely on Overleaf.
+1. **Build in order.** Wait for all accepted edits and figure exports, then have one coordinator rebuild locally (TinyTeX / `latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex`; on macOS, `~/Library/TinyTeX/bin/universal-darwin`). Only inspect or show the integrated PDF after a successful build. Repeat after fixes; never rely on Overleaf.
 2. **Log audit:** Grep `main.log` for `undefined|multiply defined|Overfull|LaTeX Warning|Package natbib Warning` and fix all broken refs/citations.
 3. **Visual & PDF hygiene check:** Render touched pages/figures to PNG and inspect them to catch tiny downscaled fonts (draw `figure*` at native ~7.5 in width, not 12+ in), wrapped equation numbers, colliding subplot labels, mathtext glyph glitches (`\` in `cmr10`), floats landing in the wrong section, and accidental macOS Preview `/Rotate` saves before committing `main.pdf`.
-4. **Consistency & review pass:** Spawn a `reviewer` subagent to audit claims vs. source numbers, average vs. peak headline claims, explicit transposes, notation consistency across subfiles, page budget (e.g., 8-page ICML limit), and double-blind compliance.
+4. **Consistency & review pass:** For a multi-agent revision, ask a `reviewer` to check claims against source numbers, average vs. peak claims, explicit transposes, notation across subfiles, page budget and double-blind compliance. Check both axes before claiming Pareto dominance and all compared cases before saying “every”. Report only checks actually run. Leave verified edits local unless the user asks to commit or push.
