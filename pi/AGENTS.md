@@ -248,6 +248,9 @@ For usage and lookups on shared filesystems use `fast-du PATH... [--depth N --to
 Treat a pasted PDF fragment plus a replacement as a targeted correction. For a larger
 review, pair each original sentence with its replacement under a stable number. Show
 figure proofs separately and wait for the author's choice. Keep approved reversions.
+Explain diagnostic experiments in plain English (dataset, splits, exact architecture,
+controls), and check figures at exact venue print width without repeated stats in
+captions. The **Math in chat** rule below applies to all manuscript discussions.
 Finish edits and figure exports before one coordinated build, then verify and reply
 briefly. Commit or push only when explicitly asked for that batch.
 
